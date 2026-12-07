@@ -1,10 +1,11 @@
 import type { CSSProperties } from 'react';
 
-export type IconName = 'play' | 'pause' | 'back' | 'forward' | 'upload' | 'book' | 'close' | 'check' | 'arrow' | 'settings' | 'bookmark' | 'menu' | 'volume';
+export type IconName = 'play' | 'pause' | 'back' | 'forward' | 'upload' | 'book' | 'close' | 'check' | 'arrow' | 'settings' | 'bookmark' | 'menu' | 'volume' | 'record';
 const paths: Record<Exclude<IconName, 'play' | 'pause'>, React.ReactNode> = {
   back: <><path d="M9 10 4 5m0 0h5M4 5v5"/><path d="M4.5 5.5a9 9 0 1 1-1 9"/><path d="M10 10v6m3-6h3v3h-3v3h3"/></>,
   forward: <><path d="m15 10 5-5m0 0h-5m5 0v5"/><path d="M19.5 5.5a9 9 0 1 0 1 9"/><path d="M8 10v6m3-6h3v3h-3v3h3"/></>,
   upload: <><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></>,
+  record: <><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></>,
   book: <><path d="M12 5C9 3 5 3 2 4v15c3-1 7-1 10 1 3-2 7-2 10-1V4c-3-1-7-1-10 1Z"/><path d="M12 5v15"/></>,
   close: <path d="m6 6 12 12M6 18 18 6"/>,
   check: <path d="m5 12 4 4L19 6"/>,

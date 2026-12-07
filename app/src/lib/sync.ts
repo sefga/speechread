@@ -20,12 +20,24 @@ export const DEMO_TEXT = `# Читать в своём ритме
 
 Без точных меток времени подсветка распределяется приблизительно, по длине слов. Для точного совпадения загрузите файл с метками каждого слова. Ваша история, ваш голос, ваш ритм.`;
 
-export function parseText(text: string): { blocks: TextBlock[]; words: string[] } {
+function isAutoHeading(block: string, index: number, total: number): boolean {
+  if (index >= total - 1 || block.includes('\n')) return false;
+  const trimmed = block.trim();
+  if (!trimmed || trimmed.length > 90) return false;
+  if (/^(?:[-*•>]|#{1,6}\s)/u.test(trimmed)) return false;
+  if (/[.!?…,;:]$/u.test(trimmed)) return false;
+  const tokens = trimmed.split(/\s+/u).filter(Boolean);
+  return tokens.length >= 1 && tokens.length <= 10 && /[\p{L}\p{N}]/u.test(trimmed);
+}
+
+export function parseText(text: string, { autoHeadings = true }: { autoHeadings?: boolean } = {}): { blocks: TextBlock[]; words: string[] } {
   const words: string[] = [];
   const normalized = text.replace(/\r\n?/gu, '\n').replace(/^(#{1,6}[\t ]+[^\n]*)\n/gmu, '$1\n\n');
-  const blocks = normalized.trim().split(/\n\s*\n|\n(?=#{1,6}[\t ])/u).filter(Boolean).map(part => {
-    const heading = /^#{1,6}\s/u.test(part.trim());
-    const clean = part.trim().replace(/^#{1,6}\s+/u, '').replace(/\s+/gu, ' ');
+  const rawBlocks = normalized.trim().split(/\n\s*\n|\n(?=#{1,6}[\t ])/u).filter(Boolean);
+  const blocks = rawBlocks.map((part, index) => {
+    const trimmed = part.trim();
+    const heading = /^#{1,6}\s/u.test(trimmed) || (autoHeadings && isAutoHeading(trimmed, index, rawBlocks.length));
+    const clean = trimmed.replace(/^#{1,6}\s+/u, '').replace(/\s+/gu, ' ');
     const tokens = clean.split(/\s+/u).filter(Boolean);
     const block: TextBlock = { kind: heading ? 'heading' : 'paragraph', text: clean, first: words.length, count: tokens.length };
     words.push(...tokens);

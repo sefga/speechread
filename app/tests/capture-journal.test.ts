@@ -105,6 +105,18 @@ test('Журнал пишет каждый chunk отдельно и восст�
   assert.ok(db.opens.every(item => item.name === 'text-and-voice' && item.version === 1));
 });
 
+test('Журнал восстанавливает запись больше 150 МБ с несколькими пакетами фрагментов', async () => {
+  fakeDatabase();
+  const journal = createCaptureJournal();
+  const chunk = new Blob([new Uint8Array(160_000)], { type: 'audio/webm' });
+  for (let index = 1; index <= 1000; index++) await journal.append(chunk, index * 36_000);
+  await journal.append(new Blob(['хвост'], { type: 'audio/webm' }), 36_001_000);
+  const recovered = await loadCaptureJournal();
+  assert.equal(recovered?.elapsedMs, 36_001_000);
+  assert.equal(recovered?.file.size, 160_000_000 + Buffer.byteLength('хвост'));
+  assert.equal(await recovered?.file.slice(160_000_000).text(), 'хвост');
+});
+
 test('clear ждёт очередь и не оставляет последний chunk после явной отмены', async () => {
   fakeDatabase();
   const journal = createCaptureJournal();

@@ -22,6 +22,26 @@ test('Соседние заголовки сохраняются как отде
   const {blocks}=parseText('# Первый\n## Второй\nАбзац\nпродолжается.');
   assert.deepEqual(blocks.map(block=>block.text),['Первый','Второй','Абзац продолжается.']);
 });
+
+test('Короткие строки без точки между пустыми строками автоматически считаются заголовками', () => {
+  const text = 'Введение\n\nПервый абзац с точкой.\n\nОсновная мысль\n\nВторой абзац без точки в конце но в нём больше десяти слов чтобы остаться обычным текстом\n\nКонец';
+  const { blocks } = parseText(text);
+  assert.deepEqual(
+    blocks.map(block => ({ kind: block.kind, text: block.text })),
+    [
+      { kind: 'heading', text: 'Введение' },
+      { kind: 'paragraph', text: 'Первый абзац с точкой.' },
+      { kind: 'heading', text: 'Основная мысль' },
+      { kind: 'paragraph', text: 'Второй абзац без точки в конце но в нём больше десяти слов чтобы остаться обычным текстом' },
+      { kind: 'paragraph', text: 'Конец' },
+    ],
+  );
+  // Одиночная короткая строка и предложение с точкой не превращаются в заголовок.
+  assert.deepEqual(parseText('Один два три').blocks.map(block => block.kind), ['paragraph']);
+  assert.deepEqual(parseText('Короткое предложение.\n\nДальше текст.').blocks.map(block => block.kind), ['paragraph', 'paragraph']);
+  assert.deepEqual(parseText('Введение\n\nТекст.', { autoHeadings: false }).blocks.map(block => block.kind), ['paragraph', 'paragraph']);
+});
+
 test('Авторазметка полностью покрывает аудио без перекрытий',()=>{
   const cues=estimateCues(['Текст','и','голос.'],12);
   assert.equal(cues[0].start,0);assert.equal(cues[2].end,12);

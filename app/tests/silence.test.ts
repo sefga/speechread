@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BlobSource, Input, MP3 } from 'mediabunny';
-import { detectSilences, remapCuesAfterSilence, validateSilences } from '../src/lib/silence.ts';
+import { detectEdgeSilences, detectSilences, remapCuesAfterSilence, validateSilences } from '../src/lib/silence.ts';
 import { removeSilenceToMp3 } from '../src/lib/mp3.ts';
 
 function sampleAudio(): File {
@@ -17,6 +17,32 @@ function sampleAudio(): File {
     bytes.writeInt16LE(sound ? Math.round(Math.sin(index*440*Math.PI*2/rate)*9000) : 0,44+index*2);
   }
   return new File([bytes],'проверка.wav',{type:'audio/wav'});
+}
+
+function edgeSilenceAudio(): File {
+  // 0..1.5 с тишина, 1.5..2.5 с речь, 2.5..4.5 с внутренняя пауза (должна сохраниться!), 4.5..5.5 с речь, 5.5..7.5 с тишина.
+  const rate = 16_000, duration = 7.5, frames = rate * duration;
+  const bytes = Buffer.alloc(44 + frames * 2);
+  bytes.write('RIFF', 0); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(rate, 24); bytes.writeUInt32LE(rate * 2, 28); bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36); bytes.writeUInt32LE(frames * 2, 40);
+  for (let index = 0; index < frames; index++) {
+    const time = index / rate;
+    const sound = (time >= 1.5 && time < 2.5) || (time >= 4.5 && time < 5.5);
+    bytes.writeInt16LE(sound ? Math.round(Math.sin(index * 440 * Math.PI * 2 / rate) * 9000) : 0, 44 + index * 2);
+  }
+  return new File([bytes], 'края.wav', { type: 'audio/wav' });
+}
+
+function silentAudio(duration = 2): File {
+  const rate = 16_000, frames = rate * duration;
+  const bytes = Buffer.alloc(44 + frames * 2);
+  bytes.write('RIFF', 0); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(rate, 24); bytes.writeUInt32LE(rate * 2, 28); bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36); bytes.writeUInt32LE(frames * 2, 40);
+  return new File([bytes], 'тишина.wav', { type: 'audio/wav' });
 }
 
 test('Длинная тишина находится по аудио, короткие паузы сохраняются',async()=>{
@@ -38,6 +64,33 @@ test('Удаление пауз создаёт MP3 с сокращённой д�
   const input=new Input({source:new BlobSource(file),formats:[MP3]});
   try {assert.ok(Math.abs(await input.computeDuration()-(6-(ranges[0].end-ranges[0].start)))<0.12);}
   finally {input.dispose();}
+});
+
+test('Обрезка краёв удаляет тишину в начале и конце, но сохраняет внутренние паузы', async () => {
+  const source = edgeSilenceAudio();
+  const edge = await detectEdgeSilences(source);
+  assert.equal(edge.allSilent, false);
+  assert.equal(edge.ranges.length, 2);
+  assert.equal(edge.ranges[0].start, 0);
+  assert.ok(Math.abs(edge.leadingTrimmed - 1.42) < 0.08);
+  assert.ok(Math.abs(edge.trailingTrimmed - 1.92) < 0.08);
+  const file = await removeSilenceToMp3(source, source.name, edge.ranges, edge.duration);
+  assert.equal(file.type, 'audio/mpeg');
+  const input = new Input({ source: new BlobSource(file), formats: [MP3] });
+  try {
+    // Из 7.5 с вырезаны ~1.42 с в начале и ~1.92 с в конце → остаётся ~4.16 с (включая внутреннюю паузу 2 с).
+    const outDuration = await input.computeDuration();
+    assert.ok(Math.abs(outDuration - (7.5 - edge.leadingTrimmed - edge.trailingTrimmed)) < 0.15);
+    assert.ok(outDuration > 3.8);
+  } finally { input.dispose(); }
+});
+
+test('Полностью тихий файл не вырезается до нуля и помечается allSilent', async () => {
+  const edge = await detectEdgeSilences(silentAudio());
+  assert.equal(edge.allSilent, true);
+  assert.deepEqual(edge.ranges, []);
+  assert.equal(edge.leadingTrimmed, 0);
+  assert.equal(edge.trailingTrimmed, 0);
 });
 
 test('Нельзя удалить целое слово или использовать повреждённые интервалы',()=>{

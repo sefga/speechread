@@ -22,4 +22,66 @@ export const APP_STYLES = String.raw`:root{--white:#fff;--ink:#000;--muted:#6e6e
 .modal.with-footer[open]{display:flex;flex-direction:column;overflow:hidden}.modal.with-footer .modal-heading{flex-shrink:0}.modal-body{min-height:0;overflow:auto;padding:4px 5px 4px 0}.modal-footer{flex-shrink:0;padding-top:16px;border-top:1px solid #e5eae6;margin-top:12px}.modal .modal-footer .primary-button{margin-top:0}.draft-status{padding:10px 12px;border-radius:9px;background:#eff6f1}.capture-status-bar{position:fixed;top:90px;right:20px;z-index:30;display:flex;align-items:center;gap:12px;max-width:calc(100% - 40px);padding:10px 14px;border:1px solid #cce6d7;border-radius:12px;background:#eff8f2;box-shadow:0 6px 24px #1a222c16;font-size:12px}.capture-status-bar .upload-button{background:#d9eee1}@media(max-width:760px){.capture-status-bar{top:76px;right:12px;max-width:calc(100% - 24px);font-size:11px}}
 
 .reader-app.reading-only{padding-bottom:40px}.reading-only .toast{bottom:24px}.listening-actions{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:14px}.listening-actions .text-action{font-size:12px}.listening-actions .upload-button{background:#dceee2}
+.capture-button.is-active{background:#ffedea;color:#a1372d}
+@media(min-width:390px) and (max-width:600px){.reader-topbar .capture-button{width:auto;padding-inline:10px}.reader-topbar .capture-button span{display:inline}}
+.article-title-row h1{min-width:0;overflow-wrap:anywhere}
+@media(max-width:760px){
+  .audio-player{left:calc(12px + env(safe-area-inset-left, 0px));right:calc(12px + env(safe-area-inset-right, 0px));bottom:calc(12px + env(safe-area-inset-bottom, 0px));max-height:calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));overflow-y:auto}
+  .audio-player-inner{padding:10px 14px;gap:8px 12px}
+  .player-track strong{font-size:12px}.player-track>div>span{font-size:11px}
+  .skip-button,.player-options .icon-button{width:44px;height:44px}
+  .speed-select select{min-width:44px;height:44px;font-size:16px}
+  .player-timeline input{height:44px;background-size:100% 3px;background-position:center;background-repeat:no-repeat}
+}
+@media(max-width:360px){.player-track .track-cover{display:none}.player-track strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere;line-height:1.25}}
+.capture-page-main[hidden]{display:none}
+.reader-brand{background:none;padding:0}
+.capture-page-main{max-width:740px;margin:36px auto 0;padding:0 20px 64px}
+.capture-workspace{display:grid;gap:28px}
+.capture-card{display:grid;gap:20px;padding:28px;background:#fff;border:1px solid #1a222c14;border-radius:20px;box-shadow:0 8px 30px #1a222c08}
+.capture-card-header{display:flex;align-items:flex-start;gap:14px}
+.capture-card-header h2{font-size:20px;font-weight:650;letter-spacing:-.5px;margin-bottom:4px}
+.step-badge{width:30px;height:30px;flex-shrink:0;display:grid;place-items:center;border-radius:50%;background:#e7f4ec;color:#1d6440;font-size:14px;font-weight:700}
+.capture-controls-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px 32px}
+.capture-live-group{display:flex;flex-wrap:wrap;align-items:center;gap:16px}
+.capture-status-pill{display:inline-flex;align-items:center;gap:10px;min-height:44px;padding:0 16px;border-radius:var(--pill);background:#f2f6f3;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+.recording-dot{width:10px;height:10px;border-radius:50%;background:#d93829;flex-shrink:0}
+.record-start-button,.stop-record-button,.download-mp3-button{width:fit-content}
+.capture-cancel-button{margin-left:auto;min-height:44px;padding:10px 16px;border-radius:var(--pill);background:#fff3f1;color:#8c3227;font-size:13px;font-weight:600}
+.capture-recovery-note{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:12px;background:#fff8eb;color:#6c4a12;font-size:13px}
+.capture-options-grid{display:grid;gap:18px}
+label.auto-sync-option{display:flex;align-items:center;gap:10px;cursor:pointer;font-size:14px;font-weight:600}
+.option-hint{display:block;margin-top:3px;font-size:12px;font-weight:400;color:var(--reader-muted)}
+.filename-field{display:grid;gap:8px;font-size:13px;font-weight:600}
+.filename-input-wrap{display:flex;align-items:center;gap:8px}
+.filename-input-wrap input{flex:1;min-width:0}
+.filename-ext{font-size:13px;font-weight:600;color:var(--reader-muted);padding:0 4px}
+.capture-result-box{display:grid;gap:14px;padding:18px;border-radius:14px;background:#f4f8f5;border:1px solid #d9e9df}
+.capture-result-summary{font-size:13px;line-height:1.5;color:#1e5237;font-weight:500}
+.capture-result-box audio{width:100%;min-width:0}
+.capture-download-row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.download-filename-hint{overflow-wrap:anywhere}
+.capture-empty-state{padding:16px;border-radius:12px;border:1px dashed #d2dad5;background:#fafbfa}
+.article-nav-button{background:#f2f4f3;color:var(--reader-ink)}
+.article-empty-main{padding-top:48px}
+.article-empty-card{gap:16px}
+.article-empty-card h1{font-size:28px;letter-spacing:-.8px}
+.article-empty-actions{display:flex;flex-wrap:wrap;align-items:center;gap:16px;margin-top:4px}
+.heading-help-box{display:grid;gap:6px;padding:12px 14px;border-radius:12px;background:#eff6f1;border:1px solid #d5e8dc}
+.heading-help-box strong{font-size:13px}
+.heading-help-box code{padding:1px 5px;border-radius:4px;background:#fff;font-size:12px}
+.heading-preview{color:#1f583a}
+.attach-capture-button{background:#e2f2e8;color:#1c5f3d;justify-content:center;white-space:normal;text-align:center}
+.selected-audio-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.reading-article{margin-top:28px}
+@media(max-width:600px){
+  .capture-page-main{margin-top:20px;padding:0 12px 48px}
+  .capture-card{padding:20px;gap:16px}
+  .capture-controls-row{gap:14px}
+  .capture-cancel-button{margin-left:0}
+  .reader-topbar{height:auto;min-height:64px;padding:10px 16px;gap:10px;flex-wrap:wrap}
+  .reader-top-actions{flex-shrink:1;min-width:0;max-width:100%;flex-wrap:wrap;gap:8px}
+  .reader-topbar .upload-button{width:auto;height:auto;min-height:38px;padding:8px 12px}
+  .reader-topbar .upload-button span{display:inline}
+}
 `;

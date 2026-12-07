@@ -1,3 +1,6 @@
+import type { StreamTarget as Mp3StreamTarget } from 'mediabunny';
+import { validateSilences, type AudioRange } from './silence.ts';
+
 export interface Mp3Options {
   signal?: AbortSignal;
   onProgress?: (progress: number) => void;
@@ -5,20 +8,39 @@ export interface Mp3Options {
 
 let encoderRegistered = false;
 
-function mp3FileName(name: string): string {
-  return `${name.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_').replace(/\.[^.]*$/u, '').slice(0, 140) || 'запись'}.mp3`;
+export function mp3FileName(name: string): string {
+  return `${name.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_').replace(/\.[^.]*$/u, '').trim().slice(0, 140) || 'запись'}.mp3`;
+}
+
+function createMp3Target(StreamTarget: typeof Mp3StreamTarget) {
+  const parts: Blob[] = [];
+  let size = 0;
+  const target = new StreamTarget(new WritableStream({
+    write({ data, position }) {
+      if (position > size) throw new Error('В потоке MP3 пропущены данные.');
+      const part = new Blob([data]);
+      if (position === size) {
+        parts.push(part);
+      } else {
+        // Кодировщик дописывает таблицу перемотки в начало файла после последнего кадра.
+        const previous = new Blob(parts);
+        parts.splice(0, parts.length, previous.slice(0, position), part, previous.slice(position + part.size));
+      }
+      size = Math.max(size, position + part.size);
+    },
+  }), { chunked: true, chunkSize: 1024 * 1024 });
+  return { target, file: (name: string) => new File(parts, name, { type: 'audio/mpeg' }) };
 }
 
 export async function convertToMp3(source: Blob, name: string, { signal, onProgress }: Mp3Options = {}): Promise<File> {
   signal?.throwIfAborted();
-  if (!source.size || source.size > 150_000_000) throw new Error('Для MP3 нужен аудиофайл размером от 1 байта до 150 МБ.');
+  if (!source.size) throw new Error('Для MP3 нужен непустой аудиофайл.');
   const [media, encoder] = await Promise.all([import('mediabunny'), import('@mediabunny/mp3-encoder')]);
   signal?.throwIfAborted();
   if (!encoderRegistered) { encoder.registerMp3Encoder(); encoderRegistered = true; }
   const fileName = mp3FileName(name);
   const input = new media.Input({ source: new media.BlobSource(source), formats: media.ALL_FORMATS });
   let conversion: Awaited<ReturnType<typeof media.Conversion.init>> | undefined;
-  let limitExceeded = false;
   const cancel = (): void => { void conversion?.cancel().catch(() => undefined); };
   signal?.addEventListener('abort', cancel, { once: true });
   try {
@@ -29,9 +51,8 @@ export async function convertToMp3(source: Blob, name: string, { signal, onProgr
       onProgress?.(1);
       return new File([source], fileName, { type: 'audio/mpeg' });
     }
-    const target = new media.BufferTarget();
-    target.on('write', ({ end }) => { if (end > 150_000_000) { limitExceeded = true; cancel(); } });
-    const output = new media.Output({ format: new media.Mp3OutputFormat(), target });
+    const mp3 = createMp3Target(media.StreamTarget);
+    const output = new media.Output({ format: new media.Mp3OutputFormat(), target: mp3.target });
     conversion = await media.Conversion.init({
       input, output, tracks: 'primary', video: { discard: true },
       audio: { codec: 'mp3', quality: new media.Quality({ bitrate: 128_000 }) },
@@ -41,11 +62,11 @@ export async function convertToMp3(source: Blob, name: string, { signal, onProgr
     conversion.onProgress = progress => onProgress?.(Math.min(1, Math.max(0, progress)));
     await conversion.execute();
     signal?.throwIfAborted();
-    if (!target.buffer?.byteLength) throw new Error('Не удалось создать MP3. Исходная запись сохранена.');
-    return new File([target.buffer], fileName, { type: 'audio/mpeg' });
+    const file = mp3.file(fileName);
+    if (!file.size) throw new Error('Не удалось создать MP3.');
+    return file;
   } catch (cause) {
     signal?.throwIfAborted();
-    if (limitExceeded) throw new Error('MP3 превысил 150 МБ. Сохраните исходник и разделите запись на части.');
     throw cause;
   } finally {
     signal?.removeEventListener('abort', cancel);
@@ -53,26 +74,22 @@ export async function convertToMp3(source: Blob, name: string, { signal, onProgr
     input.dispose();
   }
 }
-import { validateSilences, type AudioRange } from './silence.ts';
-
-
 export async function removeSilenceToMp3(source: Blob, name: string, ranges: AudioRange[], duration: number, { signal, onProgress }: Mp3Options = {}): Promise<File> {
   signal?.throwIfAborted();
   const cuts = validateSilences(ranges, duration);
   if (!cuts.length) return convertToMp3(source, name, { signal, onProgress });
-  if (!source.size || source.size > 150_000_000) throw new Error('Для MP3 нужен аудиофайл размером от 1 байта до 150 МБ.');
+  if (!source.size) throw new Error('Для MP3 нужен непустой аудиофайл.');
   const [media, encoder] = await Promise.all([import('mediabunny'), import('@mediabunny/mp3-encoder')]);
   signal?.throwIfAborted();
   if (!encoderRegistered) {encoder.registerMp3Encoder();encoderRegistered = true;}
   const input = new media.Input({ source: new media.BlobSource(source), formats: media.ALL_FORMATS });
-  const target = new media.BufferTarget();
-  const output = new media.Output({ format: new media.Mp3OutputFormat(), target });
+  const mp3 = createMp3Target(media.StreamTarget);
+  const output = new media.Output({ format: new media.Mp3OutputFormat(), target: mp3.target });
   let conversion: Awaited<ReturnType<typeof media.Conversion.init>> | undefined;
-  let cutIndex = 0, writtenFrames = 0, sampleRate = 0, limitExceeded = false;
+  let cutIndex = 0, writtenFrames = 0, sampleRate = 0;
   const cancel = (): void => { void conversion?.cancel().catch(() => undefined); };
   signal?.addEventListener('abort', cancel, { once: true });
   try {
-    target.on('write', ({ end }) => {if (end > 150_000_000) {limitExceeded = true;cancel();}});
     conversion = await media.Conversion.init({
       input, output, tracks: 'primary', video: { discard: true },
       audio: {
@@ -84,7 +101,7 @@ export async function removeSilenceToMp3(source: Blob, name: string, ranges: Aud
           const start = sample.timestamp, end = start + sample.duration;
           while (cutIndex < cuts.length && cuts[cutIndex].end <= start) cutIndex++;
           const kept: { start: number; end: number }[] = [];
-          let cursor = start, index = cutIndex;
+          let cursor = cuts[0]?.start === 0 && start < 0 ? 0 : start, index = cutIndex;
           while (index < cuts.length && cuts[index].start < end) {
             if (cuts[index].start > cursor) kept.push({start:cursor,end:Math.min(end,cuts[index].start)});
             cursor = Math.max(cursor,cuts[index].end);index++;
@@ -107,11 +124,11 @@ export async function removeSilenceToMp3(source: Blob, name: string, ranges: Aud
     conversion.onProgress = value => onProgress?.(Math.min(1, Math.max(0, value)));
     await conversion.execute();
     signal?.throwIfAborted();
-    if (!target.buffer?.byteLength || !writtenFrames) throw new Error('После удаления пауз не осталось аудио. Исходная запись сохранена.');
-    return new File([target.buffer],mp3FileName(name),{type:'audio/mpeg'});
+    const file = mp3.file(mp3FileName(name));
+    if (!file.size || !writtenFrames) throw new Error('После удаления пауз не осталось аудио. Исходная запись сохранена.');
+    return file;
   } catch (cause) {
     signal?.throwIfAborted();
-    if (limitExceeded) throw new Error('MP3 превысил 150 МБ. Сохраните исходник и разделите запись на части.');
     throw cause;
   } finally {
     signal?.removeEventListener('abort', cancel);

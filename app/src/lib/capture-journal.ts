@@ -1,6 +1,5 @@
-import { fixWebmDuration } from '@fix-webm-duration/fix';
 import { openDatabase } from './storage.ts';
-import { MAX_RECORDING_BYTES } from './recording.ts';
+import { withWebmDuration } from './webm-duration.ts';
 
 export interface CaptureJournal {
   readonly sessionId: string;
@@ -22,8 +21,8 @@ interface CaptureMetadata {
 
 const METADATA_KEY = 'capture-journal';
 
-function chunkRange(sessionId: string, lastIndex = Number.MAX_SAFE_INTEGER): IDBKeyRange {
-  return IDBKeyRange.bound(['capture', sessionId, 0], ['capture', sessionId, lastIndex]);
+function chunkRange(sessionId: string, first = 0, last = Number.MAX_SAFE_INTEGER): IDBKeyRange {
+  return IDBKeyRange.bound(['capture', sessionId, first], ['capture', sessionId, last]);
 }
 
 /** Завершает операцию только после commit; chunks и метаданные меняются атомарно. */
@@ -56,7 +55,7 @@ export function createCaptureJournal(): CaptureJournal {
       if (closed) return Promise.reject(new Error('Журнал записи уже закрыт.'));
       if (!chunk.size) return queue;
       queue = queue.then(async () => {
-        if (!Number.isFinite(elapsedMs) || elapsedMs <= 0 || elapsedMs < previousElapsed || size + chunk.size > MAX_RECORDING_BYTES) {
+        if (!Number.isFinite(elapsedMs) || elapsedMs <= 0 || elapsedMs < previousElapsed) {
           throw new Error('Некорректный фрагмент промежуточной записи.');
         }
         const metadata: CaptureMetadata = { sessionId, chunkCount: chunkCount + 1, elapsedMs, size: size + chunk.size, mimeType: chunk.type || 'audio/webm', name, createdAt };
@@ -90,9 +89,9 @@ function isMetadata(value: unknown): value is CaptureMetadata {
   if (typeof value !== 'object' || value === null) return false;
   const item = value as Partial<CaptureMetadata>;
   return typeof item.sessionId === 'string' && item.sessionId.length > 0 && item.sessionId.length < 100
-    && typeof item.chunkCount === 'number' && Number.isInteger(item.chunkCount) && item.chunkCount > 0 && item.chunkCount <= 1_000_000
+    && typeof item.chunkCount === 'number' && Number.isSafeInteger(item.chunkCount) && item.chunkCount > 0
     && typeof item.elapsedMs === 'number' && Number.isFinite(item.elapsedMs) && item.elapsedMs > 0
-    && typeof item.size === 'number' && Number.isFinite(item.size) && item.size > 0 && item.size <= MAX_RECORDING_BYTES
+    && typeof item.size === 'number' && Number.isSafeInteger(item.size) && item.size > 0
     && typeof item.mimeType === 'string' && item.mimeType.startsWith('audio/webm')
     && typeof item.name === 'string' && typeof item.createdAt === 'number' && Number.isFinite(item.createdAt);
 }
@@ -115,8 +114,24 @@ export async function loadCaptureJournal(): Promise<RecoveredCapture | undefined
         failure = new Error('Журнал незавершённой записи повреждён.'); transaction.abort(); return;
       }
       metadata = request.result;
-      const all = store.getAll(chunkRange(metadata.sessionId, metadata.chunkCount - 1));
-      all.onsuccess = () => { chunks = all.result as Blob[]; };
+      const { sessionId, chunkCount } = metadata;
+      const batchSize = 1000;
+      const collected: Blob[] = [];
+      const readBatch = (start: number): void => {
+        const end = Math.min(start + batchSize, chunkCount);
+        const batch = store.getAll(chunkRange(sessionId, start, end - 1));
+        batch.onsuccess = () => {
+          if (batch.result.length !== end - start) {
+            failure = new Error('Сохранились не все фрагменты записи. Журнал повреждён; данные оставлены в браузере.');
+            transaction.abort();
+            return;
+          }
+          collected.push(...batch.result);
+          if (end < chunkCount) readBatch(end);
+          else chunks = collected;
+        };
+      };
+      readBatch(0);
     };
   });
   if (!saved) return undefined;
@@ -125,7 +140,7 @@ export async function loadCaptureJournal(): Promise<RecoveredCapture | undefined
     || chunks.reduce((sum, chunk) => sum + chunk.size, 0) !== metadata.size) {
     throw new Error('Сохранились не все фрагменты записи. Журнал повреждён; данные оставлены в браузере.');
   }
-  const fixed = await fixWebmDuration(new Blob(chunks, { type: metadata.mimeType }), metadata.elapsedMs, { logger: false });
+  const fixed = await withWebmDuration(new Blob(chunks, { type: metadata.mimeType }), metadata.elapsedMs);
   return { sessionId: metadata.sessionId, elapsedMs: metadata.elapsedMs, file: new File([fixed], metadata.name, { type: metadata.mimeType, lastModified: metadata.createdAt }) };
 }
 

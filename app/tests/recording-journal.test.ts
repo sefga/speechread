@@ -19,7 +19,7 @@ class FakeRecorder {
   onerror: (() => void) | null = null;
   constructor() { FakeRecorder.current = this; }
   start(timeslice: number): void { this.state = 'recording'; this.timeslice = timeslice; }
-  emit(value: string): void { this.ondataavailable?.({ data: new Blob([value], { type: 'audio/webm' }) } as BlobEvent); }
+  emit(value: BlobPart): void { this.ondataavailable?.({ data: new Blob([value], { type: 'audio/webm' }) } as BlobEvent); }
   requestData(): void { this.requests++; this.emit('промежуточный'); }
   stop(): void {
     this.state = 'inactive';
@@ -76,6 +76,22 @@ test('Завершение ждёт последовательного сохр�
   const result = await recording.result;
   assert.deepEqual(saved, ['первый', 'последний']);
   assert.equal(await result.file.text(), 'первыйпоследний');
+});
+
+test('Захват проходит прежний порог 150 МБ и сохраняет последний фрагмент на отметке 10 часов', async () => {
+  const saved: { size: number; elapsed: number }[] = [];
+  const recording = recordAudioStream(setup(), () => {}, (chunk, elapsed) => { saved.push({ size: chunk.size, elapsed }); });
+  const chunk = new Blob([new Uint8Array(80_000_000)]);
+  now = 5 * 3600_000; FakeRecorder.current.emit(chunk);
+  now = 9 * 3600_000; FakeRecorder.current.emit(chunk);
+  assert.equal(FakeRecorder.current.state, 'recording');
+  now = 10 * 3600_000; recording.stop();
+  const { file, warning } = await recording.result;
+  assert.equal(warning, undefined);
+  assert.equal(file.size, 160_000_000 + Buffer.byteLength('последний'));
+  assert.equal(await file.slice(160_000_000).text(), 'последний');
+  assert.equal(saved.length, 3);
+  assert.equal(saved.at(-1)?.elapsed, 10 * 3600_000);
 });
 
 test('Ошибка сохранения chunks не прерывает захват и оставляет файл для ручного скачивания', async () => {

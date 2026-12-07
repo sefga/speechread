@@ -2,20 +2,63 @@
 import { useEffect, useRef, useState } from 'react';
 import { captureTabAudio, type AudioRecording } from '../lib/recording';
 import { formatTime } from '../lib/sync';
-import { convertToMp3 } from '../lib/mp3';
-import { loadCapturedAudio, saveCapturedAudio } from '../lib/storage';
+import { convertToMp3, mp3FileName, removeSilenceToMp3 } from '../lib/mp3';
+import { detectEdgeSilences } from '../lib/silence';
+import { loadCaptureRecord, saveCaptureRecord, type CaptureRecord, type EdgeTrimSummary } from '../lib/storage';
 import { downloadFile } from '../lib/download';
 import { createCaptureJournal, loadCaptureJournal, clearCaptureJournal, type CaptureJournal } from '../lib/capture-journal';
+import Icon from './Icons';
+
+interface CaptureState {
+  activeFile: File;
+  rawSource?: File;
+  rawMp3?: File;
+  trimmedMp3?: File;
+  trimSummary?: EdgeTrimSummary;
+}
+
+function sanitizeCustomBaseName(value: string): string {
+  return value.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_').replace(/\.[^.]*$/u, '').trim().slice(0, 140);
+}
+
+function buildDownloadName(customName: string, file: File): string {
+  const custom = sanitizeCustomBaseName(customName);
+  if (!custom) return file.name;
+  return file.type === 'audio/mpeg' ? `${custom}.mp3` : `${custom}.webm`;
+}
+
+function withDownloadName(file: File, name: string): File {
+  return file.name === name ? file : new File([file], name, { type: file.type, lastModified: file.lastModified });
+}
+
+function formatEdgeSeconds(seconds: number): string {
+  const rounded = Math.round(seconds * 10) / 10;
+  return `${rounded.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} с`;
+}
+
+function formatTrimSummary(summary: EdgeTrimSummary | undefined, trimEnabled: boolean): string {
+  if (!summary) return trimEnabled ? 'Запись готова.' : 'Полная запись без обрезки.';
+  if (!trimEnabled) return `Полная запись без обрезки (${formatTime(summary.originalDuration)}).`;
+  if (summary.allSilent) return 'Звук в записи не распознан — оставлен исходный файл без обрезки.';
+  const parts: string[] = [];
+  if (summary.leadingTrimmed > 0) parts.push(`${formatEdgeSeconds(summary.leadingTrimmed)} в начале`);
+  if (summary.trailingTrimmed > 0) parts.push(`${formatEdgeSeconds(summary.trailingTrimmed)} в конце`);
+  if (!parts.length) return `Тишина по краям не найдена (${formatTime(summary.originalDuration)}).`;
+  return `Обрезана тишина: ${parts.join(' и ')} (было ${formatTime(summary.originalDuration)} → стало ${formatTime(summary.trimmedDuration)}).`;
+}
 
 export default function AudioCapture({ onCapture, onActiveChange }: {
-  onCapture: (file: File) => void;
+  onCapture: (file: File | undefined) => void;
   onActiveChange: (active: boolean) => void;
 }) {
-  const [phase, setPhase] = useState<'idle' | 'requesting' | 'recording' | 'finishing'>('idle');
+  const [phase, setPhase] = useState<'idle' | 'requesting' | 'recording' | 'saving' | 'analyzing' | 'finishing'>('idle');
+  const [switching, setSwitching] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState('');
-  const [file, setFile] = useState<File>();
-  const [download, setDownload] = useState<{ file: File; url: string }>();
+  const [capture, setCapture] = useState<CaptureState | null>(null);
+  const [trimEdges, setTrimEdges] = useState(true);
+  const [customName, setCustomName] = useState('');
+  const [downloadUrl, setDownloadUrl] = useState('');
   const [progress, setProgress] = useState(0);
   const [restored, setRestored] = useState(false);
   const [unfinished, setUnfinished] = useState(false);
@@ -25,21 +68,56 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
   const recoveryId = useRef<string | null>(null);
   const cancelledAttempts = useRef(new Set<number>());
   const conversion = useRef<AbortController | null>(null);
+  const switchController = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   const generation = useRef(0);
+  const trimEdgesRef = useRef(true);
+  const customNameRef = useRef('');
+  const onCaptureRef = useRef(onCapture);
+  trimEdgesRef.current = trimEdges;
+  customNameRef.current = customName;
+  onCaptureRef.current = onCapture;
+
   const active = phase !== 'idle';
+  const captureTime = seconds < 3600 ? formatTime(seconds)
+    : `${Math.floor(seconds / 3600)}:${formatTime(seconds % 3600).padStart(5, '0')}`;
+  const targetDownloadName = capture ? buildDownloadName(customName, capture.activeFile) : '';
 
   useEffect(() => {
     mounted.current = true;
     let live = true;
     const loadGeneration = generation.current;
-    Promise.allSettled([loadCaptureJournal(), loadCapturedAudio()]).then(([pending, last]) => {
+    Promise.allSettled([loadCaptureJournal(), loadCaptureRecord()]).then(([pending, last]) => {
       if (!live || !mounted.current || generation.current !== loadGeneration) return;
       if (pending.status === 'fulfilled' && pending.value) {
-        setFile(pending.value.file); setSeconds(pending.value.elapsedMs / 1000); setRestored(true); setUnfinished(true);
-        recoveryId.current = pending.value.sessionId;
-      } else if (last.status === 'fulfilled' && last.value) { setFile(last.value); setRestored(true); }
-      if (pending.status === 'rejected' || last.status === 'rejected') setError('Не удалось восстановить часть записей из браузера. Сохраните доступный файл вручную.');
+        const recovered = pending.value;
+        setCapture({ activeFile: recovered.file, rawSource: recovered.file });
+        setSeconds(recovered.elapsedMs / 1000);
+        setRestored(true);
+        setUnfinished(true);
+        recoveryId.current = recovered.sessionId;
+        onCaptureRef.current(recovered.file);
+      } else if (last.status === 'fulfilled' && last.value) {
+        const record: CaptureRecord = last.value;
+        setTrimEdges(record.trimEdges);
+        trimEdgesRef.current = record.trimEdges;
+        if (record.customName) {
+          setCustomName(record.customName);
+          customNameRef.current = record.customName;
+        }
+        setCapture({
+          activeFile: record.activeFile,
+          rawSource: record.rawSource,
+          rawMp3: record.rawMp3,
+          trimmedMp3: record.trimmedMp3,
+          trimSummary: record.trimSummary,
+        });
+        setRestored(true);
+        onCaptureRef.current(withDownloadName(record.activeFile, buildDownloadName(record.customName ?? '', record.activeFile)));
+      }
+      if (pending.status === 'rejected' || last.status === 'rejected') {
+        setError('Не удалось восстановить часть записей из браузера. Сохраните доступный файл вручную.');
+      }
     });
     const flush = (): void => { current.current?.flush(); };
     const hidden = (): void => { if (document.visibilityState === 'hidden') flush(); };
@@ -52,31 +130,53 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
       window.removeEventListener('pagehide', flush);
       window.removeEventListener('blur', flush);
       // Размонтирование и перезагрузка сохраняют журнал; удаление разрешено только явной отменой.
-      current.current?.flush(); current.current?.stop(); conversion.current?.abort();
+      current.current?.flush(); current.current?.stop(); conversion.current?.abort(); switchController.current?.abort();
     };
   }, []);
 
   useEffect(() => {
-    if (!file) return;
-    const objectUrl = URL.createObjectURL(file);
-    setDownload({ file, url: objectUrl });
+    if (!capture?.activeFile) { setDownloadUrl(''); return; }
+    const objectUrl = URL.createObjectURL(capture.activeFile);
+    setDownloadUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
-  }, [file]);
+  }, [capture?.activeFile]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active && !switching) return;
     const preventClose = (event: BeforeUnloadEvent): void => { event.preventDefault(); event.returnValue = ''; };
     window.addEventListener('beforeunload', preventClose);
     return () => window.removeEventListener('beforeunload', preventClose);
-  }, [active]);
+  }, [active, switching]);
+
+  async function persistRecord(next: CaptureState, nextTrimEdges: boolean, nextCustomName: string): Promise<void> {
+    await saveCaptureRecord({
+      activeFile: next.activeFile,
+      rawSource: next.rawSource,
+      rawMp3: next.rawMp3,
+      trimmedMp3: next.trimmedMp3,
+      trimEdges: nextTrimEdges,
+      trimSummary: next.trimSummary,
+      customName: nextCustomName,
+    });
+  }
 
   async function start(): Promise<void> {
+    switchController.current?.abort();
+    switchController.current = null;
+    setSwitching(false);
     const attempt = ++generation.current;
-    let sourceSaved = false;
-    setError('');setSavedMessage(''); setSeconds(0); setPhase('requesting'); onActiveChange(true);
+    let sourceAttached = false;
+    setError(''); setSavedMessage(''); setSeconds(0); setPhase('requesting'); onActiveChange(true);
     try {
       const activeJournal = createCaptureJournal();
       journal.current = activeJournal;
+      let journalCleared = false;
+      const clearJournalAfterSave = async (): Promise<void> => {
+        if (journalCleared) return;
+        await activeJournal.clear();
+        journalCleared = true;
+        recoveryId.current = null;
+      };
       const recording = await captureTabAudio(value => { if (mounted.current && attempt === generation.current) setSeconds(value); }, async (chunk, elapsedMs) => {
         try { await activeJournal.append(chunk, elapsedMs); }
         catch (cause) {
@@ -93,41 +193,110 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
       current.current = recording; setPhase('recording');
       const captured = await recording.result;
       if (!mounted.current || attempt !== generation.current) return;
-      setFile(captured.file);setRestored(false);setUnfinished(false);
-      if(captured.warning)setError(captured.warning);
+      current.current = null;
+      setRestored(false); setUnfinished(false);
+      if (captured.warning) setError(captured.warning);
       if (captured.partial) {
+        setCapture({ activeFile: captured.file, rawSource: captured.file });
         setRestored(true); setUnfinished(true); recoveryId.current = activeJournal.sessionId;
+        onCaptureRef.current(withDownloadName(captured.file, buildDownloadName(customNameRef.current, captured.file)));
         return;
       }
-      onCapture(captured.file); sourceSaved = true;
-      setPhase('finishing'); setProgress(0);
-      try { await saveCapturedAudio(captured.file); await activeJournal.clear(); recoveryId.current = null; }
-      catch {if(mounted.current&&attempt===generation.current)setError('Не удалось сохранить исходник в браузере. Скачайте запись вручную.');}
+      const initialState: CaptureState = { activeFile: captured.file, rawSource: captured.file };
+      setCapture(initialState);
+      setPhase('saving');
+      try {
+        await persistRecord(initialState, trimEdgesRef.current, customNameRef.current);
+        await clearJournalAfterSave();
+      } catch {
+        if (mounted.current && attempt === generation.current) setError('Не удалось сохранить исходник в браузере. Скачайте запись вручную.');
+      }
       if (!mounted.current || attempt !== generation.current) return;
-      const controller = new AbortController(); conversion.current = controller;
-      const mp3 = await convertToMp3(captured.file, captured.file.name, {
-        signal: controller.signal,
-        onProgress: value => { if(mounted.current && attempt === generation.current)setProgress(Math.round(value * 100)); },
-      });
+      onCaptureRef.current(withDownloadName(captured.file, buildDownloadName(customNameRef.current, captured.file)));
+      sourceAttached = true;
+
+      const controller = new AbortController();
+      conversion.current = controller;
+      const shouldTrim = trimEdgesRef.current;
+      let nextState: CaptureState;
+      const baseName = sanitizeCustomBaseName(customNameRef.current) || captured.file.name;
+
+      if (shouldTrim) {
+        setPhase('analyzing'); setProgress(0);
+        const edge = await detectEdgeSilences(captured.file, {
+          signal: controller.signal,
+          onProgress: value => { if (mounted.current && attempt === generation.current) setProgress(Math.round(value * 100)); },
+        });
+        if (!mounted.current || attempt !== generation.current) return;
+        const removed = edge.leadingTrimmed + edge.trailingTrimmed;
+        const trimSummary: EdgeTrimSummary = {
+          leadingTrimmed: edge.leadingTrimmed,
+          trailingTrimmed: edge.trailingTrimmed,
+          originalDuration: edge.duration,
+          trimmedDuration: Math.max(0, edge.duration - removed),
+          allSilent: edge.allSilent,
+        };
+        setPhase('finishing'); setProgress(0);
+        if (!edge.allSilent && edge.ranges.length > 0) {
+          const trimmedMp3 = await removeSilenceToMp3(captured.file, baseName, edge.ranges, edge.duration, {
+            signal: controller.signal,
+            onProgress: value => { if (mounted.current && attempt === generation.current) setProgress(Math.round(value * 100)); },
+          });
+          nextState = { activeFile: trimmedMp3, rawSource: captured.file, trimmedMp3, trimSummary };
+        } else {
+          const rawMp3 = await convertToMp3(captured.file, baseName, {
+            signal: controller.signal,
+            onProgress: value => { if (mounted.current && attempt === generation.current) setProgress(Math.round(value * 100)); },
+          });
+          nextState = { activeFile: rawMp3, rawSource: captured.file, rawMp3, trimSummary };
+        }
+      } else {
+        setPhase('finishing'); setProgress(0);
+        const rawMp3 = await convertToMp3(captured.file, baseName, {
+          signal: controller.signal,
+          onProgress: value => { if (mounted.current && attempt === generation.current) setProgress(Math.round(value * 100)); },
+        });
+        nextState = { activeFile: rawMp3, rawSource: captured.file, rawMp3 };
+      }
+
+      if (!mounted.current || attempt !== generation.current) return;
+      setPhase('saving');
+      setCapture(nextState);
+      const finalName = buildDownloadName(customNameRef.current, nextState.activeFile);
+      onCaptureRef.current(withDownloadName(nextState.activeFile, finalName));
+      try {
+        await persistRecord(nextState, trimEdgesRef.current, customNameRef.current);
+        await clearJournalAfterSave();
+        if (mounted.current && attempt === generation.current) {
+          setError('');
+          setSavedMessage(formatTrimSummary(nextState.trimSummary, trimEdgesRef.current));
+        }
+      } catch {
+        if (mounted.current && attempt === generation.current) setError('Не удалось сохранить MP3 в браузере. Скачайте файл кнопкой ниже.');
+      }
       if (mounted.current && attempt === generation.current) {
-        setFile(mp3);onCapture(mp3);
-        try {await saveCapturedAudio(mp3);if(mounted.current&&attempt===generation.current)setSavedMessage('MP3 сохранён в браузере. Если скачивание заблокировано, нажмите кнопку ниже.');}
-        catch {if(mounted.current&&attempt===generation.current)setError('Не удалось сохранить MP3 в браузере. Скачайте файл кнопкой ниже.');}
-        if (mounted.current && attempt === generation.current) downloadFile(mp3,mp3.name);
+        downloadFile(nextState.activeFile, finalName);
       }
     } catch (cause) {
       if (!mounted.current || attempt !== generation.current) return;
       if (cause instanceof DOMException && cause.name === 'AbortError') return;
       setError(cause instanceof DOMException && cause.name === 'NotAllowedError'
-        ? 'Доступ к вкладке не предоставлен. Можно выбрать её повторно или загрузить готовый аудиофайл.'
-        : `${cause instanceof Error ? cause.message : 'Не удалось записать звук вкладки.'}${sourceSaved ? ' Исходная запись WebM прикреплена и доступна для скачивания.' : ''}`);
+        ? 'Доступ к вкладке не предоставлен. Можно выбрать её повторно.'
+        : `${cause instanceof Error ? cause.message : 'Не удалось записать звук вкладки.'}${sourceAttached ? ' Исходная запись WebM доступна для скачивания.' : ''}`);
     } finally {
       cancelledAttempts.current.delete(attempt);
-      if (mounted.current && attempt === generation.current) { current.current = null; conversion.current = null; setPhase('idle'); onActiveChange(false); }
+      if (mounted.current && attempt === generation.current) {
+        current.current = null; conversion.current = null; setPhase('idle'); onActiveChange(false);
+      }
     }
   }
 
   function cancel(): void {
+    if (phase === 'analyzing' || phase === 'finishing') {
+      conversion.current?.abort();
+      setError('Подготовка MP3 отменена. Исходная запись WebM доступна для скачивания в блоке сохранения.');
+      return;
+    }
     cancelledAttempts.current.add(generation.current);
     generation.current++;
     const recording = current.current, activeJournal = journal.current;
@@ -137,34 +306,236 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
         if (mounted.current) setError('Не удалось удалить отменённую запись из браузера.');
       });
     }
-    if(phase === 'finishing')setError('Подготовка MP3 отменена. Исходная запись WebM доступна для скачивания.');
     setPhase('idle'); onActiveChange(false);
   }
 
-  async function attachRecovered(): Promise<void> {
-    if (!file || active) return;
-    const recoveredSession = recoveryId.current;
-    onCapture(file); setRestored(false); setUnfinished(false); setSavedMessage('Восстановленная запись прикреплена к статье.');
+  async function toggleTrimEdges(next: boolean): Promise<void> {
+    setTrimEdges(next);
+    trimEdgesRef.current = next;
+    if (!capture || active || unfinished) return;
+    if (!capture.rawSource && !capture.rawMp3 && !capture.trimmedMp3) return;
+    switchController.current?.abort();
+    const controller = new AbortController();
+    switchController.current = controller;
+    setError('');
+    const currentSnapshot = capture;
+    const baseName = sanitizeCustomBaseName(customNameRef.current) || currentSnapshot.activeFile.name;
     try {
-      await saveCapturedAudio(file);
-      if (recoveredSession) await clearCaptureJournal(recoveredSession);
-      if (recoveryId.current === recoveredSession) recoveryId.current = null;
-    } catch {
-      if (mounted.current) setError('Фрагмент прикреплён, но сохранить его в браузере не удалось. Скачайте файл вручную.');
+      let nextState: CaptureState | undefined;
+      if (!next) {
+        if (currentSnapshot.rawMp3) {
+          nextState = { ...currentSnapshot, activeFile: currentSnapshot.rawMp3 };
+        } else if (currentSnapshot.rawSource) {
+          setSwitching(true); setProgress(0);
+          const rawMp3 = await convertToMp3(currentSnapshot.rawSource, baseName, {
+            signal: controller.signal,
+            onProgress: value => { if (mounted.current && switchController.current === controller) setProgress(Math.round(value * 100)); },
+          });
+          nextState = { ...currentSnapshot, activeFile: rawMp3, rawMp3 };
+        }
+      } else {
+        if (currentSnapshot.trimmedMp3) {
+          nextState = { ...currentSnapshot, activeFile: currentSnapshot.trimmedMp3 };
+        } else if (currentSnapshot.trimSummary && !currentSnapshot.trimSummary.leadingTrimmed && !currentSnapshot.trimSummary.trailingTrimmed && currentSnapshot.rawMp3) {
+          nextState = { ...currentSnapshot, activeFile: currentSnapshot.rawMp3 };
+        } else {
+          const source = currentSnapshot.rawSource ?? currentSnapshot.rawMp3;
+          if (source) {
+            setSwitching(true); setProgress(0);
+            const edge = await detectEdgeSilences(source, {
+              signal: controller.signal,
+              onProgress: value => { if (mounted.current && switchController.current === controller) setProgress(Math.round(value * 50)); },
+            });
+            const removed = edge.leadingTrimmed + edge.trailingTrimmed;
+            const trimSummary: EdgeTrimSummary = {
+              leadingTrimmed: edge.leadingTrimmed,
+              trailingTrimmed: edge.trailingTrimmed,
+              originalDuration: edge.duration,
+              trimmedDuration: Math.max(0, edge.duration - removed),
+              allSilent: edge.allSilent,
+            };
+            if (!edge.allSilent && edge.ranges.length > 0) {
+              const trimmedMp3 = await removeSilenceToMp3(source, baseName, edge.ranges, edge.duration, {
+                signal: controller.signal,
+                onProgress: value => { if (mounted.current && switchController.current === controller) setProgress(50 + Math.round(value * 50)); },
+              });
+              nextState = { ...currentSnapshot, activeFile: trimmedMp3, trimmedMp3, trimSummary };
+            } else if (currentSnapshot.rawMp3) {
+              nextState = { ...currentSnapshot, activeFile: currentSnapshot.rawMp3, trimSummary };
+            } else {
+              const rawMp3 = await convertToMp3(source, baseName, {
+                signal: controller.signal,
+                onProgress: value => { if (mounted.current && switchController.current === controller) setProgress(50 + Math.round(value * 50)); },
+              });
+              nextState = { ...currentSnapshot, activeFile: rawMp3, rawMp3, trimSummary };
+            }
+          }
+        }
+      }
+      if (!nextState || !mounted.current || switchController.current !== controller) return;
+      setCapture(nextState);
+      setSavedMessage(formatTrimSummary(nextState.trimSummary, next));
+      onCaptureRef.current(withDownloadName(nextState.activeFile, buildDownloadName(customNameRef.current, nextState.activeFile)));
+      await persistRecord(nextState, next, customNameRef.current).catch(() => undefined);
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === 'AbortError') return;
+      if (mounted.current) setError(cause instanceof Error ? cause.message : 'Не удалось переключить режим обрезки.');
+    } finally {
+      if (mounted.current && switchController.current === controller) {
+        switchController.current = null;
+        setSwitching(false);
+      }
     }
   }
 
-  return <section className="capture-panel" aria-label="Запись звука вкладки">
-    <strong>Или запишите звук вкладки</strong>
-    <p className="small-note">Chrome/Edge на компьютере. Выберите вкладку с озвучкой, включите передачу её звука и запустите воспроизведение. Микрофон не используется.</p>
-    <div className="capture-actions">
-      {!active ? <button type="button" className="upload-button" onClick={() => void start()}>Записать звук вкладки</button> : <>
-        <span role="status" className="capture-time">{phase === 'requesting' ? 'Выберите вкладку в окне браузера…' : phase === 'finishing' ? `Подготавливаем MP3 · ${progress}%` : `Запись · ${formatTime(seconds)}`}</span>
-        {phase === 'recording' && <button type="button" className="upload-button" onClick={() => { setPhase('finishing'); current.current?.stop(); }}>Остановить и прикрепить</button>}
-        <button type="button" className="capture-cancel" onClick={cancel}>{phase === 'finishing' ? 'Отменить подготовку MP3' : 'Отменить запись'}</button>
-      </>}
-    </div>
-    {download && <div className="capture-result"><p role="status">{restored ? unfinished ? 'Найдена незавершённая запись. Сохранённый фрагмент можно прослушать, прикрепить или скачать.' : 'Найдена последняя запись в браузере.' : savedMessage || 'Запись прикреплена к статье.'}</p><audio controls src={download.url} preload="metadata" aria-label="Прослушать записанный звук"/>{restored&&<button type="button" className="upload-button" disabled={active} onClick={() => void attachRecovered()}>{unfinished ? 'Прикрепить сохранённый фрагмент' : 'Прикрепить последнюю запись'}</button>}<a className="upload-button" href={download.url} download={download.file.name}>{download.file.type === 'audio/mpeg' ? 'Скачать запись MP3' : 'Скачать исходник WebM'}</a></div>}
-    {error && <p className="form-error" role="alert">{error}</p>}
-  </section>;
+  function handleNameChange(value: string): void {
+    setCustomName(value);
+    customNameRef.current = value;
+    if (capture) {
+      onCaptureRef.current(withDownloadName(capture.activeFile, buildDownloadName(value, capture.activeFile)));
+      void persistRecord(capture, trimEdgesRef.current, value).catch(() => undefined);
+    }
+  }
+
+  async function discardUnfinished(): Promise<void> {
+    const recoveredSession = recoveryId.current;
+    recoveryId.current = null;
+    setUnfinished(false);
+    setRestored(false);
+    setCapture(null);
+    onCaptureRef.current(undefined);
+    if (recoveredSession) await clearCaptureJournal(recoveredSession).catch(() => undefined);
+  }
+
+  const canRecord = !active && !switching;
+
+  return <div className="capture-workspace">
+    <section className="capture-card" aria-label="Запись звука вкладки">
+      <div className="capture-card-header">
+        <span className="step-badge" aria-hidden="true">1</span>
+        <div>
+          <h2>Запись звука вкладки</h2>
+          <p className="small-note">Chrome или Edge на компьютере. Выберите вкладку с озвучкой, включите передачу звука и запустите воспроизведение.</p>
+        </div>
+      </div>
+
+      <div className="capture-controls-row">
+        {!active ? (
+          <button type="button" className="primary-button record-start-button" disabled={!canRecord} onClick={() => void start()}>
+            <Icon name="record" size={18}/><span>Записать звук вкладки</span>
+          </button>
+        ) : (
+          <>
+            <div className="capture-live-group">
+              <span role="status" className="capture-status-pill">
+                {phase === 'recording' && <span className="recording-dot" aria-hidden="true"/>}
+                {phase === 'requesting'
+                  ? 'Выберите вкладку в окне браузера…'
+                  : phase === 'saving'
+                  ? 'Сохраняем запись…'
+                  : phase === 'analyzing'
+                  ? `Ищем тишину по краям · ${progress}%`
+                  : phase === 'finishing'
+                  ? `${trimEdges ? 'Обрезаем тишину и готовим MP3' : 'Готовим MP3'} · ${progress}%`
+                  : `Идёт запись · ${captureTime}`}
+              </span>
+              {phase === 'recording' && (
+                <button type="button" className="primary-button stop-record-button" onClick={() => { setPhase('saving'); current.current?.stop(); }}>
+                  Остановить и сохранить
+                </button>
+              )}
+            </div>
+            {phase !== 'saving' && (
+              <button type="button" className="capture-cancel-button" onClick={cancel}>
+                {phase === 'analyzing' || phase === 'finishing' ? 'Отменить подготовку MP3' : 'Отменить запись'}
+              </button>
+            )}
+          </>
+        )}
+      </div>
+
+      {unfinished && capture && (
+        <div className="capture-recovery-note" role="status">
+          <p>Найдена незавершённая запись прошлой сессии. Её можно прослушать и скачать в блоке ниже или сбросить.</p>
+          <button type="button" className="text-action" onClick={() => void discardUnfinished()}>Сбросить фрагмент</button>
+        </div>
+      )}
+    </section>
+
+    <section className="capture-card" aria-label="Сохранение и обрезка MP3">
+      <div className="capture-card-header">
+        <span className="step-badge" aria-hidden="true">2</span>
+        <div>
+          <h2>Сохранение и обрезка MP3</h2>
+          <p className="small-note">После остановки записи готовый файл сразу скачивается на устройство и остаётся здесь для проверки.</p>
+        </div>
+      </div>
+
+      <div className="capture-options-grid">
+        <label className="auto-sync-option trim-option">
+          <input
+            type="checkbox"
+            checked={trimEdges}
+            disabled={active || switching || unfinished}
+            onChange={event => void toggleTrimEdges(event.target.checked)}
+          />
+          <span>
+            Обрезать тишину в начале и в конце
+            <small className="option-hint">Удаляет паузу до начала речи и после её завершения. Паузы внутри речи не трогаются.</small>
+          </span>
+        </label>
+
+        <label className="filename-field">
+          Название файла (необязательно)
+          <div className="filename-input-wrap">
+            <input
+              type="text"
+              value={customName}
+              maxLength={140}
+              disabled={active}
+              onChange={event => handleNameChange(event.target.value)}
+              placeholder="По умолчанию: запись-дата"
+            />
+            <span className="filename-ext">{capture?.activeFile.type === 'audio/webm' ? '.webm' : '.mp3'}</span>
+          </div>
+        </label>
+      </div>
+
+      {switching && (
+        <p className="publication-status" role="status">
+          {trimEdges ? `Обрезаем тишину по краям · ${progress}%` : `Готовим полную версию без обрезки · ${progress}%`}
+        </p>
+      )}
+
+      {capture && downloadUrl ? (
+        <div className="capture-result-box">
+          <p className="capture-result-summary" role="status">
+            {unfinished
+              ? 'Доступен восстановленный фрагмент (WebM).'
+              : restored
+              ? `Восстановлена последняя запись. ${formatTrimSummary(capture.trimSummary, trimEdges)}`
+              : savedMessage || formatTrimSummary(capture.trimSummary, trimEdges)}
+          </p>
+          <audio controls src={downloadUrl} preload="metadata" aria-label="Прослушать записанный звук"/>
+          <div className="capture-download-row">
+            <a
+              className="primary-button download-mp3-button"
+              href={downloadUrl}
+              download={targetDownloadName || mp3FileName('запись')}
+            >
+              <Icon name="arrow" size={18}/>
+              <span>{capture.activeFile.type === 'audio/mpeg' ? 'Скачать MP3' : 'Скачать исходник WebM'}</span>
+            </a>
+            <span className="small-note download-filename-hint">{targetDownloadName}</span>
+          </div>
+        </div>
+      ) : (
+        <div className="capture-empty-state">
+          <p className="small-note">Запись ещё не выполнена. Нажмите «Записать звук вкладки» выше — готовый MP3 появится здесь автоматически.</p>
+        </div>
+      )}
+
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </section>
+  </div>;
 }

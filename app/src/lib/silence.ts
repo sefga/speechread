@@ -2,11 +2,21 @@ import type { WordCue } from './sync.ts';
 
 export interface AudioRange { start: number; end: number }
 export interface SilenceOptions { signal?: AbortSignal; onProgress?: (value: number) => void }
+export interface EdgeSilenceResult {
+  ranges: AudioRange[];
+  duration: number;
+  leadingTrimmed: number;
+  trailingTrimmed: number;
+  allSilent: boolean;
+}
 
 const WINDOW_SECONDS = 0.02;
 const MIN_SILENCE_SECONDS = 1.2;
 const EDGE_SECONDS = 0.12;
 const SILENCE_RMS = 10 ** (-50 / 20);
+const EDGE_SILENCE_RMS = 10 ** (-48 / 20);
+const EDGE_TRIM_PAD_SECONDS = 0.08;
+const MIN_EDGE_TRIM_SECONDS = 0.2;
 
 export function validateSilences(ranges: AudioRange[], duration: number): AudioRange[] {
   if (!Number.isFinite(duration) || duration <= 0) throw new Error('Не удалось определить длительность аудио.');
@@ -71,7 +81,7 @@ export async function detectSilences(source: Blob, duration: number, { signal, o
     if (!count) return;
     if (Math.sqrt(sum / count) < SILENCE_RMS) silentStart ??= windowStart;
     else { endSilent(windowStart); audibleSeconds += windowEnd - windowStart; }
-    sum = 0;count = 0;
+    sum = 0; count = 0;
   };
   try {
     const track = await input.getPrimaryAudioTrack();
@@ -80,7 +90,7 @@ export async function detectSilences(source: Blob, duration: number, { signal, o
     for await (const sample of sink.samples()) {
       try {
         signal?.throwIfAborted();
-        if (sample.timestamp > previousEnd + 0.1) {finishWindow();endSilent(previousEnd);}
+        if (sample.timestamp > previousEnd + 0.1) { finishWindow(); endSilent(previousEnd); }
         const channels = Array.from({ length: sample.numberOfChannels }, (_, channel) => {
           const data = new Float32Array(sample.numberOfFrames);
           sample.copyTo(data, { planeIndex: channel, format: 'f32-planar' });
@@ -93,16 +103,94 @@ export async function detectSilences(source: Blob, duration: number, { signal, o
           if (!count) windowStart = time;
           let peak = 0;
           for (const channel of channels) peak = Math.max(peak, Math.abs(channel[frame]));
-          sum += peak * peak;count++;
+          sum += peak * peak; count++;
           windowEnd = Math.min(duration, sample.timestamp + Math.min(sample.numberOfFrames, frame + stride) / sample.sampleRate);
           if (windowEnd - windowStart >= WINDOW_SECONDS) finishWindow();
         }
         previousEnd = Math.max(previousEnd, Math.min(duration, sample.timestamp + sample.duration));
         onProgress?.(Math.min(1, previousEnd / duration));
-      } finally {sample.close();}
+      } finally { sample.close(); }
     }
-    finishWindow();endSilent(previousEnd);
+    finishWindow(); endSilent(previousEnd);
     signal?.throwIfAborted();
     return audibleSeconds < 0.25 ? [] : validateSilences(ranges, duration);
-  } finally {input.dispose();}
+  } finally { input.dispose(); }
+}
+
+/** Находит только тишину в начале (до первого звука) и в конце (после последнего звука), не затрагивая внутренние паузы. */
+export async function detectEdgeSilences(source: Blob, { signal, onProgress }: SilenceOptions = {}): Promise<EdgeSilenceResult> {
+  signal?.throwIfAborted();
+  if (!source.size) throw new Error('Нужен непустой аудиофайл.');
+  const { Input, BlobSource, ALL_FORMATS, AudioSampleSink } = await import('mediabunny');
+  const input = new Input({ source: new BlobSource(source), formats: ALL_FORMATS });
+  let sum = 0, count = 0, windowStart = 0, windowEnd = 0;
+  let firstAudible: number | undefined, lastAudible: number | undefined;
+  let audibleSeconds = 0, previousEnd = 0;
+  const finishWindow = (): void => {
+    if (!count) return;
+    if (Math.sqrt(sum / count) >= EDGE_SILENCE_RMS) {
+      firstAudible ??= windowStart;
+      lastAudible = Math.max(lastAudible ?? 0, windowEnd);
+      audibleSeconds += Math.max(0, windowEnd - windowStart);
+    }
+    sum = 0; count = 0;
+  };
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    if (!track) throw new Error('В файле не найдена звуковая дорожка.');
+    const rawDuration = await input.computeDuration().catch(() => 0);
+    const estimatedDuration = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
+    const sink = new AudioSampleSink(track);
+    for await (const sample of sink.samples()) {
+      try {
+        signal?.throwIfAborted();
+        if (sample.timestamp > previousEnd + 0.1) finishWindow();
+        const channels = Array.from({ length: sample.numberOfChannels }, (_, channel) => {
+          const data = new Float32Array(sample.numberOfFrames);
+          sample.copyTo(data, { planeIndex: channel, format: 'f32-planar' });
+          return data;
+        });
+        const stride = Math.max(1, Math.floor(sample.sampleRate / 12_000));
+        for (let frame = 0; frame < sample.numberOfFrames; frame += stride) {
+          const time = sample.timestamp + frame / sample.sampleRate;
+          if (time < 0) continue;
+          if (!count) windowStart = time;
+          let peak = 0;
+          for (const channel of channels) peak = Math.max(peak, Math.abs(channel[frame]));
+          sum += peak * peak; count++;
+          windowEnd = Math.max(windowStart, sample.timestamp + Math.min(sample.numberOfFrames, frame + stride) / sample.sampleRate);
+          if (windowEnd - windowStart >= WINDOW_SECONDS) finishWindow();
+        }
+        previousEnd = Math.max(previousEnd, sample.timestamp + sample.duration);
+        if (estimatedDuration > 0) onProgress?.(Math.min(1, previousEnd / estimatedDuration));
+      } finally { sample.close(); }
+    }
+    finishWindow();
+    signal?.throwIfAborted();
+    const duration = Math.max(estimatedDuration, previousEnd);
+    if (!Number.isFinite(duration) || duration <= 0) throw new Error('Не удалось определить длительность аудио.');
+    onProgress?.(1);
+    if (audibleSeconds < 0.15 || firstAudible === undefined || lastAudible === undefined) {
+      return { ranges: [], duration, leadingTrimmed: 0, trailingTrimmed: 0, allSilent: true };
+    }
+    const keepStart = Math.max(0, firstAudible - EDGE_TRIM_PAD_SECONDS);
+    const keepEnd = Math.min(duration, lastAudible + EDGE_TRIM_PAD_SECONDS);
+    const ranges: AudioRange[] = [];
+    let leadingTrimmed = 0, trailingTrimmed = 0;
+    if (keepStart >= MIN_EDGE_TRIM_SECONDS && keepStart < keepEnd) {
+      ranges.push({ start: 0, end: keepStart });
+      leadingTrimmed = keepStart;
+    }
+    if (duration - keepEnd >= MIN_EDGE_TRIM_SECONDS && keepEnd > keepStart) {
+      ranges.push({ start: keepEnd, end: duration });
+      trailingTrimmed = duration - keepEnd;
+    }
+    return {
+      ranges: validateSilences(ranges, duration),
+      duration,
+      leadingTrimmed,
+      trailingTrimmed,
+      allSilent: false,
+    };
+  } finally { input.dispose(); }
 }

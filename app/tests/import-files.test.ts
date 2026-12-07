@@ -17,9 +17,9 @@ test('Импорт отклоняет посторонние, пустые и н
   assert.throws(() => parseMaterialFiles([new File(['а'], 'а.mp3'), new File(['б'], 'б.wav')]), /один аудиофайл/u);
 });
 
-test('Ограничения размера одинаковы для выбора файла и перетаскивания', () => {
+test('Ограничение размера текста не мешает повторно импортировать длинную запись', () => {
   assert.throws(() => parseMaterialFiles([new File([new Uint8Array(2_000_001)], 'статья.txt')]), /2 МБ/u);
-  const oversized = new File(['звук'], 'запись.ogg');
-  Object.defineProperty(oversized, 'size', { value: 150_000_001 });
-  assert.throws(() => parseMaterialFiles([oversized]), /150 МБ/u);
+  const recording = new File(['звук'], 'запись.webm');
+  Object.defineProperty(recording, 'size', { value: 150_000_001 });
+  assert.equal(parseMaterialFiles([recording]).audio, recording);
 });

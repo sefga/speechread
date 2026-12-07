@@ -10,7 +10,6 @@ export function parseMaterialFiles(files: readonly File[]): { text?: File; audio
       result.text = file;
     } else if (audio) {
       if (result.audio) throw new Error('Добавляйте один аудиофайл за раз.');
-      if (file.size > 150_000_000) throw new Error('Выберите аудиофайл меньше 150 МБ.');
       result.audio = file;
     } else {
       throw new Error('Выберите TXT, Markdown или аудиофайл: MP3, WAV, M4A, OGG, WebM.');

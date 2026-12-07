@@ -1,6 +1,5 @@
-import { fixWebmDuration } from '@fix-webm-duration/fix';
+import { withWebmDuration } from './webm-duration.ts';
 
-export const MAX_RECORDING_BYTES = 150_000_000;
 export type RecordingChunkHandler = (chunk: Blob, elapsedMs: number) => void | Promise<void>;
 export interface AudioRecording {
   result: Promise<{ file: File; warning?: string; partial?: boolean }>;
@@ -25,11 +24,8 @@ export function recordAudioStream(stream: MediaStream, onTime: (seconds: number)
   try { recorder = new MediaRecorder(new MediaStream(audioTracks), { mimeType, audioBitsPerSecond: 128_000 }); }
   catch (cause) { release(); throw cause; }
   const chunks: Blob[] = [];
-  let size = 0;
   let cancelled = false;
   let failure: Error | undefined;
-  let limitReached = false;
-  let lastDataAt = 0;
   let endedAt = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let persistence = Promise.resolve();
@@ -45,39 +41,33 @@ export function recordAudioStream(stream: MediaStream, onTime: (seconds: number)
   };
   const result = new Promise<{ file: File; warning?: string; partial?: boolean }>((resolve, reject) => {
     recorder.ondataavailable = event => {
-      if (!event.data.size) return;
-      if (size + event.data.size > MAX_RECORDING_BYTES - 1024) {
-        limitReached = true;
-        stop(); return;
-      }
-      size += event.data.size;
-      chunks.push(event.data);
-      lastDataAt = performance.now();
-      const elapsedMs = (endedAt || lastDataAt) - startedAt;
+      const chunk = event.data;
+      if (!chunk.size) return;
+      chunks.push(chunk);
+      const elapsedMs = (endedAt || performance.now()) - startedAt;
       // Ошибка IndexedDB не останавливает MediaRecorder: исходник остаётся в памяти для скачивания.
-      persistence = persistence.then(() => onChunk?.(event.data, elapsedMs)).then(() => undefined).catch(() => { persistenceFailed = true; });
+      persistence = persistence.then(() => onChunk?.(chunk, elapsedMs)).then(() => undefined).catch(() => { persistenceFailed = true; });
     };
     recorder.onerror = () => { failure = new Error('Браузер прервал запись звука. Попробуйте выбрать вкладку заново.'); stop(); };
     recorder.onstop = async () => {
-      const durationMs = (limitReached ? lastDataAt : endedAt || performance.now()) - startedAt;
+      const durationMs = (endedAt || performance.now()) - startedAt;
       cleanup();
       await persistence;
       if (cancelled) { reject(new DOMException('Запись отменена.', 'AbortError')); return; }
       if (failure && !chunks.length) { reject(failure); return; }
       if (!chunks.length || (durationMs < 250 && !failure)) { reject(new Error('Запись слишком короткая. Запишите хотя бы секунду звука.')); return; }
-      const blob = new Blob(chunks, { type: mimeType });
-      // MediaRecorder не записывает длительность WebM; добавляем её для перемотки и повторного импорта.
-      fixWebmDuration(blob, durationMs, { logger: false }).then(fixed => {
+      try {
+        const blob = new Blob(chunks, { type: mimeType });
+        chunks.length = 0;
+        const fixed = await withWebmDuration(blob, durationMs);
         if (cancelled) { reject(new DOMException('Запись отменена.', 'AbortError')); return; }
-        if (fixed.size > MAX_RECORDING_BYTES) { reject(new Error('Запись превысила 150 МБ.')); return; }
         const warning = [
           failure?.message,
           failure ? 'Доступен частичный исходник. Скачайте его вручную.' : undefined,
-          limitReached ? 'Достигнут лимит 150 МБ. Сохранён начальный фрагмент; оставшуюся часть запишите отдельно.' : undefined,
           persistenceFailed ? 'Не удалось сохранить промежуточную запись в браузере. Скачайте исходник вручную.' : undefined,
         ].filter(Boolean).join(' ') || undefined;
         resolve({ file: new File([fixed], `запись-${new Date().toISOString().replace(/[:.]/gu, '-')}.webm`, { type: mimeType }), warning, ...(failure ? { partial: true } : {}) });
-      }).catch(reject);
+      } catch (cause) { reject(cause); }
     };
     stream.getTracks().forEach(track => track.addEventListener('ended', stop, { once: true }));
     try {

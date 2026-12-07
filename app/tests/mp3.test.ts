@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BlobSource, Input, MP3 } from 'mediabunny';
 
-function toneWav(): File {
-  const count = 22_050;
+function toneWav(seconds = 0.5): File {
+  const count = 44_100 * seconds;
   const bytes = Buffer.alloc(44 + count * 2);
   bytes.write('RIFF', 0); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8);
   bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22);
@@ -40,4 +40,15 @@ test('Отменённая конвертация не создаёт файл �
   const controller = new AbortController(); controller.abort();
   await assert.rejects(converter.convertToMp3(source, source.name, { signal: controller.signal }), { name: 'AbortError' });
   assert.equal(source.type, 'audio/wav');
+});
+
+test('Потоковый MP3 сохраняет длительность после записи нескольких блоков и обновления заголовка', async () => {
+  const { convertToMp3 } = await import('../src/lib/mp3.ts');
+  const source = toneWav(70);
+  const result = await convertToMp3(source, source.name);
+  assert.ok(result.size > 1024 * 1024);
+  const input = new Input({ source: new BlobSource(result), formats: [MP3] });
+  try {
+    assert.ok(Math.abs(await input.computeDuration() - 70) < 0.1);
+  } finally { input.dispose(); }
 });
