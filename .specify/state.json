@@ -1,0 +1,51 @@
+{
+  "active": false,
+  "taskScope": "Главный экран записи звука вкладки и сохранения MP3 с обрезкой тишины по краям, вынос создания статьи в опцию шапки с подсказкой/автоопределением заголовков, скрытие UI синхронизации слов без удаления кода",
+  "phase": "DONE",
+  "featureDirectory": "specs/001-tab-audio-recorder",
+  "allowedFiles": [
+    "app/src/lib/silence.ts",
+    "app/src/lib/mp3.ts",
+    "app/src/lib/sync.ts",
+    "app/src/lib/storage.ts",
+    "app/src/components/AudioCapture.tsx",
+    "app/src/components/Publish.tsx",
+    "app/src/components/Reader.tsx",
+    "app/src/lib/reader-styles.ts",
+    "app/tests/silence.test.ts",
+    "app/tests/sync.test.ts",
+    "app/tests/mp3.test.ts",
+    "app/README.md",
+    "app/docs/readiness.md",
+    "README.md"
+  ],
+  "verificationRequired": [
+    "cd app && npm test",
+    "cd app && npm run typecheck",
+    "cd app && npm run build"
+  ],
+  "verificationEvidence": {
+    "cd app && npm test": {
+      "status": "PASS",
+      "exitCode": 0,
+      "summary": "116 из 116 модульных тестов пройдены (включая новые тесты detectEdgeSilences и автоопределения заголовков)."
+    },
+    "cd app && npm run typecheck": {
+      "status": "PASS",
+      "exitCode": 0,
+      "summary": "tsc --noEmit завершился без ошибок."
+    },
+    "cd app && npm run build": {
+      "status": "PASS",
+      "exitCode": 0,
+      "summary": "next build сгенерировал статический экспорт в app/out/ без ошибок."
+    },
+    "agent-browser UI check (1440px & 390px)": {
+      "status": "PASS",
+      "exitCode": 0,
+      "summary": "Проверены главный экран записи, модальное окно статьи с подсказкой/живыми заголовками, режим статьи без синхронизации, возврат и перезагрузка на главный экран, scrollWidth === innerWidth на 1440 и 390 px, ошибок консоли нет."
+    }
+  },
+  "tasksCompleted": 14,
+  "tasksTotal": 14
+}
