@@ -51,6 +51,7 @@ test('Захват потока задаёт целевой битрейт Opus 
   const stream = { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
   try {
     const recording = recordAudioStream(stream, () => undefined);
+    assert.ok(recording.stream);
     assert.deepEqual(capturedOptions, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 320_000 });
     recording.cancel();
     await assert.rejects(recording.result, { name: 'AbortError' });

@@ -48,6 +48,21 @@ export const APP_STYLES = String.raw`:root{--white:#fff;--ink:#000;--muted:#6e6e
 .recording-dot{width:10px;height:10px;border-radius:50%;background:#d93829;flex-shrink:0}
 .record-start-button,.stop-record-button,.download-mp3-button{width:fit-content}
 .capture-cancel-button{margin-left:auto;min-height:44px;padding:10px 16px;border-radius:var(--pill);background:#fff3f1;color:#8c3227;font-size:13px;font-weight:600}
+.autostop-disclosure{border-top:1px solid #1a222c0d;padding-top:14px}
+.autostop-summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:8px;min-height:36px;font-size:13px;font-weight:600;color:var(--reader-muted);user-select:none}
+.autostop-summary::-webkit-details-marker{display:none}
+.autostop-summary::before{content:'▸';font-size:11px;display:inline-block;transition:rotate .15s}
+.autostop-disclosure[open] .autostop-summary{color:var(--reader-ink);margin-bottom:12px}
+.autostop-disclosure[open] .autostop-summary::before{rotate:90deg}
+.autostop-panel{display:grid;gap:14px;padding:14px 16px;border-radius:14px;background:#f7f9f8;border:1px solid #1a222c0d}
+.autostop-row,.autostop-timer-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px}
+.autostop-label{font-size:13px;font-weight:600;color:var(--reader-ink)}
+.autostop-presets{display:flex;flex-wrap:wrap;gap:6px}
+.autostop-chip{min-height:34px;padding:6px 12px;border-radius:var(--pill);background:#fff;border:1px solid #1a222c14;font-size:12px;font-weight:600;color:var(--reader-ink)}
+.autostop-chip.is-selected{background:var(--reader-ink);border-color:var(--reader-ink);color:#fff}
+.autostop-select{min-height:36px;padding:6px 12px;border-radius:10px;border:1px solid var(--border);background:#fff;color:var(--reader-ink);font-size:13px;font-weight:600;cursor:pointer}
+.autostop-warning{color:#8a5216}
+.capture-autostop-reason{font-size:13px;line-height:1.45;color:#1d593a;font-weight:600}
 .capture-recovery-note{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:12px;background:#fff8eb;color:#6c4a12;font-size:13px}
 .capture-options-grid{display:grid;gap:18px}
 label.auto-sync-option{display:flex;align-items:center;gap:10px;cursor:pointer;font-size:14px;font-weight:600}
@@ -80,6 +95,8 @@ label.auto-sync-option{display:flex;align-items:center;gap:10px;cursor:pointer;f
   .capture-card{padding:20px;gap:16px}
   .capture-controls-row{gap:14px}
   .capture-cancel-button{margin-left:0}
+  .autostop-chip{min-height:38px}
+  .autostop-select{min-height:40px;font-size:16px}
   .reader-topbar{height:auto;min-height:64px;padding:10px 16px;gap:10px;flex-wrap:wrap}
   .reader-top-actions{flex-shrink:1;min-width:0;max-width:100%;flex-wrap:wrap;gap:8px}
   .reader-topbar .upload-button{width:auto;height:auto;min-height:38px;padding:8px 12px}

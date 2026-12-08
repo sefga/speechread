@@ -1,14 +1,15 @@
 {
   "active": false,
-  "taskScope": "Перевод захвата звука вкладки и экспорта MP3 на фиксированный высококачественный профиль Opus 320 кбит/с → MP3 256 кбит/с без изменения интерфейса и с обновлением тестов и документации",
+  "taskScope": "Минималистичная автоостановка записи по продолжительной тишине и по таймеру в свёрнутом спойлере «Автоостановка»",
   "phase": "DONE",
-  "featureDirectory": "specs/003-high-quality-audio-profile",
+  "featureDirectory": "specs/004-auto-stop-silence-timer",
   "allowedFiles": [
+    "app/src/lib/auto-stop.ts",
     "app/src/lib/recording.ts",
-    "app/src/lib/mp3.ts",
+    "app/src/components/AudioCapture.tsx",
+    "app/src/lib/reader-styles.ts",
+    "app/tests/auto-stop.test.ts",
     "app/tests/recording.test.ts",
-    "app/tests/mp3.test.ts",
-    "app/README.md",
     "app/docs/readiness.md"
   ],
   "verificationRequired": [
@@ -17,11 +18,27 @@
     "cd app && npm run build"
   ],
   "verificationEvidence": {
-    "cd app && npm test": "127/127 passed (0 fail, 0 cancelled, 0 skipped)",
-    "cd app && npm run typecheck": "tsc --noEmit exited with code 0",
-    "cd app && npm run build": "next build static export app/out exited with code 0",
-    "chromium_e2e": "http://127.0.0.1:3015/ via agent-browser: MediaRecorder actualBitrate=320000 (audio/webm;codecs=opus), auto-MP3 ~259641 bps (44100 Hz, 2ch), .prepare-mp3-button ~258293 bps (44100 Hz, 2ch), no extra UI controls, 0 console errors"
+    "cd app && npm test": {
+      "status": "PASS",
+      "exitCode": 0,
+      "summary": "134/134 passed (0 fail, 0 cancelled, 0 skipped)"
+    },
+    "cd app && npm run typecheck": {
+      "status": "PASS",
+      "exitCode": 0,
+      "summary": "tsc --noEmit exited with code 0"
+    },
+    "cd app && npm run build": {
+      "status": "PASS",
+      "exitCode": 0,
+      "summary": "next build static export app/out exited with code 0"
+    },
+    "chromium_e2e": {
+      "status": "PASS",
+      "exitCode": 0,
+      "summary": "app/out/ via agent-browser (1440px & 390px): спойлер закрыт по умолчанию (scrollWidth <= innerWidth, 0 ошибок консоли), сброс настроек при перезагрузке в Выкл, смена и отключение таймера во время записи (15:00 -> 30:00 -> Выкл), реальный MediaRecorder + AudioWorklet автостоп по 60с тишине после 1.2с сигнала -> обрезка до 0:01 MP3 + уведомление причины и сохранение порога 1 мин; срабатывание таймера и сброс его в Выкл проверены модульными тестами auto-stop.test.ts (реальное 15-минутное ожидание в браузере не выполнялось)"
+    }
   },
-  "tasksCompleted": 7,
-  "tasksTotal": 7
+  "tasksCompleted": 11,
+  "tasksTotal": 11
 }

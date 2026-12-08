@@ -9,6 +9,7 @@ export interface RecordingOptions {
 }
 export interface AudioRecording {
   result: Promise<{ file: File; warning?: string; partial?: boolean }>;
+  stream: MediaStream;
   flush: () => void;
   stop: () => void;
   cancel: () => void;
@@ -31,8 +32,9 @@ export function recordAudioStream(
     release();
     throw new Error('Запись WebM не поддерживается. Откройте читалку в актуальном Chrome или Edge.');
   }
+  const audioStream = new MediaStream(audioTracks);
   let recorder: MediaRecorder;
-  try { recorder = new MediaRecorder(new MediaStream(audioTracks), { mimeType, audioBitsPerSecond: TARGET_CAPTURE_BITRATE }); }
+  try { recorder = new MediaRecorder(audioStream, { mimeType, audioBitsPerSecond: TARGET_CAPTURE_BITRATE }); }
   catch (cause) { release(); throw cause; }
   const fallbackChunks: Blob[] = [];
   const inFlightChunks = new Set<Blob>();
@@ -128,7 +130,7 @@ export function recordAudioStream(
     } catch (cause) { cleanup(); reject(cause); }
   });
   return {
-    result, stop,
+    result, stream: audioStream, stop,
     flush: () => { if (recorder.state === 'recording') { try { recorder.requestData(); } catch { /* Между проверкой и вызовом источник мог завершиться. */ } } },
     cancel: () => { cancelled = true; stop(); },
   };

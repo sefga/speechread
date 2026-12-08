@@ -7,6 +7,21 @@ import { detectEdgeSilences } from '../lib/silence';
 import { loadCaptureRecord, saveCaptureRecord, type CaptureRecord, type EdgeTrimSummary } from '../lib/storage';
 import { downloadFile } from '../lib/download';
 import { createCaptureJournal, loadCaptureJournal, clearCaptureJournal, type CaptureJournal } from '../lib/capture-journal';
+import {
+  SILENCE_PRESETS,
+  TIMER_PRESETS,
+  attachLiveSilenceMonitor,
+  createAutoStopController,
+  createPrewarmedAudioContext,
+  formatAutoStopSummary,
+  formatSilenceLabel,
+  formatTimerLabel,
+  type AutoStopController,
+  type AutoStopReason,
+  type LiveSilenceMonitorHandle,
+  type SilenceTimeoutSeconds,
+  type StopOrigin,
+} from '../lib/auto-stop';
 import Icon from './Icons';
 
 interface CaptureState {
@@ -101,19 +116,36 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
   const [restored, setRestored] = useState(false);
   const [unfinished, setUnfinished] = useState(false);
   const [savedMessage, setSavedMessage] = useState('');
+  const [silenceSeconds, setSilenceSeconds] = useState<SilenceTimeoutSeconds | null>(null);
+  const [timerSeconds, setTimerSeconds] = useState<number | null>(null);
+  const [timerRemaining, setTimerRemaining] = useState<number | null>(null);
+  const [autoStopMessage, setAutoStopMessage] = useState('');
+  const [monitorNotice, setMonitorNotice] = useState('');
   const current = useRef<AudioRecording | null>(null);
   const journal = useRef<CaptureJournal | null>(null);
   const recoveryId = useRef<string | null>(null);
   const cancelledAttempts = useRef(new Set<number>());
   const conversion = useRef<AbortController | null>(null);
   const switchController = useRef<AbortController | null>(null);
+  const autoStopRef = useRef<AutoStopController | null>(null);
+  const silenceMonitorRef = useRef<LiveSilenceMonitorHandle | null>(null);
+  const prewarmedAudioCtxRef = useRef<AudioContext | null>(null);
+  const timerCheckIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timerDeadlineTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopOriginRef = useRef<StopOrigin>('ended');
+  const stopReasonLabelRef = useRef('');
+  const monitorUnavailableRef = useRef(false);
   const mounted = useRef(true);
   const generation = useRef(0);
   const trimEdgesRef = useRef(true);
   const customNameRef = useRef('');
+  const silenceSecondsRef = useRef<SilenceTimeoutSeconds | null>(null);
+  const timerSecondsRef = useRef<number | null>(null);
   const onCaptureRef = useRef(onCapture);
   trimEdgesRef.current = trimEdges;
   customNameRef.current = customName;
+  silenceSecondsRef.current = silenceSeconds;
+  timerSecondsRef.current = timerSeconds;
   onCaptureRef.current = onCapture;
 
   const active = phase !== 'idle';
@@ -168,6 +200,7 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
       window.removeEventListener('pagehide', flush);
       window.removeEventListener('blur', flush);
       // Размонтирование и перезагрузка сохраняют журнал; удаление разрешено только явной отменой.
+      cleanupAutoStop();
       current.current?.flush(); current.current?.stop(); conversion.current?.abort(); switchController.current?.abort();
     };
   }, []);
@@ -185,6 +218,77 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
     window.addEventListener('beforeunload', preventClose);
     return () => window.removeEventListener('beforeunload', preventClose);
   }, [active, switching]);
+
+  function clearTimerSchedule(): void {
+    if (timerCheckIntervalRef.current !== null) {
+      clearInterval(timerCheckIntervalRef.current);
+      timerCheckIntervalRef.current = null;
+    }
+    if (timerDeadlineTimeoutRef.current !== null) {
+      clearTimeout(timerDeadlineTimeoutRef.current);
+      timerDeadlineTimeoutRef.current = null;
+    }
+  }
+
+  function cleanupAutoStop(): void {
+    clearTimerSchedule();
+    autoStopRef.current?.disarm();
+    autoStopRef.current = null;
+    silenceMonitorRef.current?.dispose();
+    silenceMonitorRef.current = null;
+    const prewarmed = prewarmedAudioCtxRef.current;
+    prewarmedAudioCtxRef.current = null;
+    if (prewarmed && prewarmed.state !== 'closed') {
+      void prewarmed.close().catch(() => undefined);
+    }
+    setTimerRemaining(null);
+  }
+
+  function syncTimerSchedule(controller: AutoStopController | null): void {
+    clearTimerSchedule();
+    if (!controller || controller.isDisarmed()) {
+      setTimerRemaining(null);
+      return;
+    }
+    const remaining = controller.getRemainingTimerSeconds(performance.now());
+    setTimerRemaining(remaining);
+    if (remaining === null) return;
+    timerCheckIntervalRef.current = setInterval(() => {
+      const currentController = autoStopRef.current;
+      if (!currentController || currentController.isDisarmed()) {
+        clearTimerSchedule();
+        return;
+      }
+      const now = performance.now();
+      if (currentController.tick(now)) return;
+      setTimerRemaining(currentController.getRemainingTimerSeconds(now));
+    }, 1000);
+    timerDeadlineTimeoutRef.current = setTimeout(() => {
+      autoStopRef.current?.tick(performance.now());
+    }, Math.max(0, remaining * 1000));
+  }
+
+  function changeSilence(next: SilenceTimeoutSeconds | null): void {
+    setSilenceSeconds(next);
+    silenceSecondsRef.current = next;
+    if (next === null) {
+      setMonitorNotice('');
+    } else if (monitorUnavailableRef.current) {
+      setMonitorNotice('Автоостановка по тишине недоступна в этом браузере. Запись продолжается.');
+    }
+    if (phase === 'recording' && autoStopRef.current) {
+      autoStopRef.current.setSilenceSeconds(next, performance.now());
+    }
+  }
+
+  function changeTimer(next: number | null): void {
+    setTimerSeconds(next);
+    timerSecondsRef.current = next;
+    if (phase === 'recording' && autoStopRef.current) {
+      autoStopRef.current.setTimerSeconds(next, performance.now());
+      syncTimerSchedule(autoStopRef.current);
+    }
+  }
 
   async function persistRecord(next: CaptureState, nextTrimEdges: boolean, nextCustomName: string): Promise<{ fallbackOnly: boolean; state: CaptureState }> {
     const result = await saveCaptureRecord({
@@ -209,12 +313,17 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
   }
 
   async function start(): Promise<void> {
+    cleanupAutoStop();
     switchController.current?.abort();
     switchController.current = null;
     setSwitching(false);
     const attempt = ++generation.current;
     let sourceAttached = false;
-    setError(''); setQuotaNotice(''); setSavedMessage(''); setSeconds(0); setPhase('requesting'); onActiveChange(true);
+    monitorUnavailableRef.current = false;
+    stopOriginRef.current = 'ended';
+    stopReasonLabelRef.current = '';
+    setError(''); setQuotaNotice(''); setSavedMessage(''); setAutoStopMessage(''); setMonitorNotice(''); setSeconds(0); setPhase('requesting'); onActiveChange(true);
+    prewarmedAudioCtxRef.current = createPrewarmedAudioContext() ?? null;
     try {
       const activeJournal = createCaptureJournal();
       journal.current = activeJournal;
@@ -239,15 +348,59 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
         { assembleRaw: activeJournal.assembleRaw },
       );
       if (!mounted.current || attempt !== generation.current) {
+        cleanupAutoStop();
         if (cancelledAttempts.current.has(attempt)) recording.cancel(); else recording.stop();
         await recording.result.catch(() => undefined);
         if (cancelledAttempts.current.has(attempt)) await activeJournal.clear().catch(() => undefined);
         return;
       }
       current.current = recording; setPhase('recording');
+      const autoStopController = createAutoStopController({
+        silenceSeconds: silenceSecondsRef.current,
+        timerSeconds: timerSecondsRef.current,
+        nowMs: performance.now(),
+        onTrigger: (reason: AutoStopReason) => {
+          if (!mounted.current || attempt !== generation.current) return;
+          stopOriginRef.current = reason;
+          stopReasonLabelRef.current = reason === 'silence'
+            ? formatSilenceLabel(silenceSecondsRef.current)
+            : formatTimerLabel(timerSecondsRef.current);
+          if (reason === 'timer') {
+            setTimerSeconds(null);
+            timerSecondsRef.current = null;
+          }
+          cleanupAutoStop();
+          setPhase('saving');
+          current.current?.stop();
+        },
+      });
+      autoStopRef.current = autoStopController;
+      syncTimerSchedule(autoStopController);
+      const audioContext = prewarmedAudioCtxRef.current ?? undefined;
+      prewarmedAudioCtxRef.current = null;
+      silenceMonitorRef.current = attachLiveSilenceMonitor(recording.stream, {
+        audioContext,
+        onSample: (rms, windowMs, nowMs) => {
+          autoStopController.pushRms(rms, windowMs, nowMs);
+        },
+        onUnavailable: () => {
+          monitorUnavailableRef.current = true;
+          if (mounted.current && attempt === generation.current && silenceSecondsRef.current !== null) {
+            setMonitorNotice('Автоостановка по тишине недоступна в этом браузере. Запись продолжается.');
+          }
+        },
+      });
       const captured = await recording.result;
+      cleanupAutoStop();
       if (!mounted.current || attempt !== generation.current) return;
       current.current = null;
+      setMonitorNotice('');
+      const finalStopOrigin: StopOrigin = ((): StopOrigin => stopOriginRef.current)();
+      if (finalStopOrigin === 'silence') {
+        setAutoStopMessage(`Запись остановлена автоматически: обнаружена тишина (${stopReasonLabelRef.current}).`);
+      } else if (finalStopOrigin === 'timer') {
+        setAutoStopMessage(`Запись остановлена автоматически по таймеру (${stopReasonLabelRef.current}).`);
+      }
       setRestored(false); setUnfinished(false);
       if (captured.warning) setError(captured.warning);
       if (captured.partial) {
@@ -313,6 +466,7 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
         : `${cause instanceof Error ? cause.message : 'Не удалось записать звук вкладки.'}${sourceAttached ? ' Исходная запись WebM доступна для скачивания.' : ''}`);
     } finally {
       cancelledAttempts.current.delete(attempt);
+      if (attempt === generation.current) cleanupAutoStop();
       if (mounted.current && attempt === generation.current) {
         current.current = null; conversion.current = null; setPhase('idle'); onActiveChange(false);
       }
@@ -383,6 +537,8 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
       setError('Подготовка MP3 отменена. Исходная запись WebM доступна для скачивания и повторной конвертации.');
       return;
     }
+    stopOriginRef.current = 'manual';
+    cleanupAutoStop();
     cancelledAttempts.current.add(generation.current);
     generation.current++;
     const recording = current.current, activeJournal = journal.current;
@@ -505,6 +661,14 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
   }
 
   const canRecord = !active && !switching;
+  const isAutoStopEditable = phase === 'idle' || phase === 'requesting' || phase === 'recording';
+  const autoStopSummaryText = formatAutoStopSummary({
+    silenceSeconds,
+    timerSeconds,
+    remainingTimerSeconds: timerRemaining,
+    isRecording: phase === 'recording',
+    formatRemaining: formatDuration,
+  });
 
   return <div className="capture-workspace">
     <section className="capture-card" aria-label="Запись звука вкладки">
@@ -537,7 +701,16 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
                   : `Идёт запись · ${captureTime}`}
               </span>
               {phase === 'recording' && (
-                <button type="button" className="primary-button stop-record-button" onClick={() => { setPhase('saving'); current.current?.stop(); }}>
+                <button
+                  type="button"
+                  className="primary-button stop-record-button"
+                  onClick={() => {
+                    stopOriginRef.current = 'manual';
+                    cleanupAutoStop();
+                    setPhase('saving');
+                    current.current?.stop();
+                  }}
+                >
                   Остановить и сохранить
                 </button>
               )}
@@ -550,6 +723,51 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
           </>
         )}
       </div>
+
+      <details className="autostop-disclosure">
+        <summary className="autostop-summary">{autoStopSummaryText}</summary>
+        <div className="autostop-panel">
+          <div className="autostop-row">
+            <span className="autostop-label">При тишине после звука</span>
+            <div className="autostop-presets" role="group" aria-label="Порог тишины для автоостановки">
+              {SILENCE_PRESETS.map(preset => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className={`autostop-chip${silenceSeconds === preset.value ? ' is-selected' : ''}`}
+                  aria-pressed={silenceSeconds === preset.value}
+                  disabled={!isAutoStopEditable}
+                  onClick={() => changeSilence(preset.value)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="autostop-timer-row">
+            <span className="autostop-label">Остановить через</span>
+            <select
+              className="autostop-select"
+              aria-label="Таймер автоостановки"
+              value={timerSeconds === null ? '' : String(timerSeconds)}
+              disabled={!isAutoStopEditable}
+              onChange={event => {
+                const raw = event.target.value;
+                changeTimer(raw ? Number(raw) : null);
+              }}
+            >
+              {TIMER_PRESETS.map(preset => (
+                <option key={preset.label} value={preset.value === null ? '' : String(preset.value)}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </details>
+
+      {monitorNotice && <p className="small-note autostop-warning" role="status">{monitorNotice}</p>}
 
       {unfinished && capture && (
         <div className="capture-recovery-note" role="status">
@@ -606,6 +824,7 @@ export default function AudioCapture({ onCapture, onActiveChange }: {
 
       {capture && downloadUrl ? (
         <div className="capture-result-box">
+          {autoStopMessage && <p className="capture-autostop-reason" role="status">{autoStopMessage}</p>}
           <p className="capture-result-summary" role="status">
             {unfinished
               ? 'Доступен восстановленный фрагмент (WebM).'
