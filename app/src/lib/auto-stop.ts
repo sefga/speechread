@@ -5,7 +5,7 @@ export const LIVE_AUDIBLE_CONFIRM_MS = 300;
 /** Базовое окно анализа уровня звука в реальном времени. */
 export const LIVE_WINDOW_MS = 200;
 
-export type SilenceTimeoutSeconds = 60 | 120 | 300;
+export type SilenceTimeoutSeconds = 10 | 60 | 180;
 export type AutoStopReason = 'silence' | 'timer';
 export type StopOrigin = 'manual' | 'ended' | AutoStopReason;
 
@@ -16,9 +16,9 @@ export interface AutoStopPreset<T extends number> {
 
 export const SILENCE_PRESETS: ReadonlyArray<AutoStopPreset<SilenceTimeoutSeconds>> = [
   { value: null, label: 'Выкл' },
+  { value: 10, label: '10 сек' },
   { value: 60, label: '1 мин' },
-  { value: 120, label: '2 мин' },
-  { value: 300, label: '5 мин' },
+  { value: 180, label: '3 мин' },
 ];
 
 export const TIMER_PRESETS: ReadonlyArray<AutoStopPreset<number>> = [
@@ -47,7 +47,9 @@ function findPresetLabel<T extends number>(
 
 /** Возвращает человекочитаемую подпись выбранного порога тишины. */
 export function formatSilenceLabel(seconds: number | null): string {
-  return findPresetLabel(SILENCE_PRESETS, seconds, value => `${Math.round(value / 60)} мин`);
+  return findPresetLabel(SILENCE_PRESETS, seconds, value =>
+    value < 60 ? `${value} сек` : `${Math.round(value / 60)} мин`,
+  );
 }
 
 /** Возвращает человекочитаемую подпись выбранной длительности таймера. */

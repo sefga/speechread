@@ -13,11 +13,13 @@ import {
 } from '../src/lib/auto-stop.ts';
 
 test('Пресеты автостопа и форматирование заголовка спойлера соответствуют спецификации', () => {
-  assert.deepEqual(SILENCE_PRESETS.map(p => p.label), ['Выкл', '1 мин', '2 мин', '5 мин']);
+  assert.deepEqual(SILENCE_PRESETS.map(p => p.label), ['Выкл', '10 сек', '1 мин', '3 мин']);
+  assert.deepEqual(SILENCE_PRESETS.map(p => p.value), [null, 10, 60, 180]);
   assert.equal(TIMER_PRESETS[0]?.value, null);
   assert.equal(TIMER_PRESETS[1]?.label, '15 мин');
   assert.equal(TIMER_PRESETS.at(-1)?.label, '12 ч');
-  assert.equal(formatSilenceLabel(120), '2 мин');
+  assert.equal(formatSilenceLabel(10), '10 сек');
+  assert.equal(formatSilenceLabel(180), '3 мин');
   assert.equal(formatTimerLabel(5400), '1 ч 30 мин');
 
   assert.equal(
@@ -33,13 +35,13 @@ test('Пресеты автостопа и форматирование заго
 
   assert.equal(
     formatAutoStopSummary({
-      silenceSeconds: 120,
+      silenceSeconds: 10,
       timerSeconds: 7200,
       remainingTimerSeconds: 6446,
       isRecording: true,
       formatRemaining: () => '1:47:26',
     }),
-    'Автоостановка (тишина 2 мин · осталось 1:47:26)',
+    'Автоостановка (тишина 10 сек · осталось 1:47:26)',
   );
 });
 
@@ -104,6 +106,16 @@ test('Включение порога тишины во время замолч�
   assert.equal(tracker.pushRms(0, 200, 301_400), false);
   assert.equal(tracker.pushRms(0, 200, 361_199), false);
   assert.equal(tracker.pushRms(0, 200, 361_200), true);
+});
+
+test('SilenceTracker поддерживает быстрый порог 10 секунд после звука', () => {
+  const tracker = createSilenceTracker(10, 0);
+  tracker.pushRms(0.1, 200, 1000);
+  tracker.pushRms(0.1, 200, 1200);
+
+  assert.equal(tracker.pushRms(0, 200, 1400), false);
+  assert.equal(tracker.pushRms(0, 200, 11_399), false);
+  assert.equal(tracker.pushRms(0, 200, 11_400), true);
 });
 
 test('AutoStopController поддерживает изменение таймера на лету, отмену и гонку с тишиной без двойного вызова', () => {
