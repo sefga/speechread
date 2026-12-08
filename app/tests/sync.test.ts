@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateCues, findActiveWord, parseText, validateCues, formatTime } from '../src/lib/sync.ts';
+import { estimateCues, findActiveWord, parseText, validateCues, formatDuration, formatTime } from '../src/lib/sync.ts';
 
 test('Заголовки и абзацы образуют единый порядок слов',()=>{
   const {blocks,words}=parseText('# Начало\n\nТри простых слова.\n\n# Конец');
@@ -60,6 +60,9 @@ test('Точные метки учитывают тишину и проверя�
 });
 test('Время отображается без отрицательных значений',()=>{
   assert.equal(formatTime(125.7),'2:05');assert.equal(formatTime(-4),'0:00');assert.equal(formatTime(NaN),'0:00');
+  assert.equal(formatDuration(125.7),'2:05');
+  assert.equal(formatDuration(3665),'1:01:05');
+  assert.equal(formatDuration(36_000),'10:00:00');
 });
 
 test('Метки не принимаются при повреждённой длительности аудио',()=>{

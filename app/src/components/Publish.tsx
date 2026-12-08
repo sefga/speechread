@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { createEmbedCode, createStandalonePublication, publicationAudioName } from '../lib/publication';
+import { createEmbedCode, createStandalonePublication, MAX_STANDALONE_HTML_AUDIO_BYTES, publicationAudioName } from '../lib/publication';
 import type { ReadingDocument } from '../lib/sync';
 import Icon from './Icons';
 import { convertToMp3 } from '../lib/mp3';
@@ -26,6 +26,10 @@ export default function Publish({ document, audio, exact, onImport }: {
 
   async function download(kind: 'page' | 'audio'): Promise<void> {
     if (!audio || busy) return;
+    if (kind === 'page' && audio.type === 'audio/mpeg' && audio.size > MAX_STANDALONE_HTML_AUDIO_BYTES) {
+      setError('Аудиофайл больше 200 МБ слишком велик для встраивания в один HTML-файл. Нажмите «Скачать только аудио».');
+      return;
+    }
     setError(''); setBusy(true); setStatus('Подготавливаем MP3…');
     const controller = new AbortController(); conversion.current = controller;
     try {
@@ -64,7 +68,7 @@ export default function Publish({ document, audio, exact, onImport }: {
     {audio ? <>
       <p className="small-note">Материал: «{document.title}».</p>
       <div className="publication-files"><button disabled={busy} onClick={() => void download('page')}><Icon name="book" size={18}/><span>Скачать HTML-статью<small>Один файл: текст + аудио</small></span></button><button disabled={busy} onClick={() => void download('audio')}><Icon name="volume" size={18}/><span>Скачать только аудио<small>MP3 для обычных плееров</small></span></button></div>
-      <p className="small-note">HTML-файл увеличится примерно на треть от размера MP3. Для больших записей подготовка может занять время.</p>
+      <p className="small-note">HTML-файл увеличится примерно на треть от размера MP3 (встраивание в HTML поддерживается до 200 МБ MP3; отдельный MP3 скачивается без ограничений).</p>
       <details className="embed-form"><summary>Код для вставки на сайт</summary><p className="small-note">После загрузки HTML на свой сайт укажите его адрес.</p><form onSubmit={event => { event.preventDefault(); if (code) void copyCode(); }}><label htmlFor="publication-address">Адрес страницы<input id="publication-address" type="url" value={address} onChange={event => { setAddress(event.target.value); setCopied(false); }} placeholder="https://ваш-сайт.ru/article.html" aria-invalid={Boolean(addressError)} required/></label>{addressError && <p className="form-error" role="alert">{addressError}</p>}{code && <label>Код для HTML-блока<textarea aria-label="Код вставки" value={code} readOnly rows={4} onFocus={event => event.target.select()}/></label>}<button className="primary-button" type="submit" disabled={!code}>{copied ? 'Код скопирован ✓' : 'Скопировать код вставки'}</button></form></details>
     </> : <div className="publication-empty"><p>Чтобы сохранить статью со встроенным звуком, прикрепите аудиозапись в редакторе.</p><button className="text-action" onClick={onImport}>Прикрепить аудио <Icon name="arrow" size={16}/></button></div>}
     {status && <p className="publication-status" role="status">{status}</p>}

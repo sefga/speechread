@@ -60,6 +60,7 @@ label.auto-sync-option{display:flex;align-items:center;gap:10px;cursor:pointer;f
 .capture-result-summary{font-size:13px;line-height:1.5;color:#1e5237;font-weight:500}
 .capture-result-box audio{width:100%;min-width:0}
 .capture-download-row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.prepare-mp3-button{min-height:44px;padding:10px 18px;border-radius:var(--pill);background:#e2f2e8;color:#1c5f3d;font-weight:600}
 .download-filename-hint{overflow-wrap:anywhere}
 .capture-empty-state{padding:16px;border-radius:12px;border:1px dashed #d2dad5;background:#fafbfa}
 .article-nav-button{background:#f2f4f3;color:var(--reader-ink)}

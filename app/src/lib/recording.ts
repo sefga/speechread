@@ -1,6 +1,12 @@
 import { withWebmDuration } from './webm-duration.ts';
 
+/** Целевой битрейт захвата аудио вкладки в Opus (320 кбит/с). */
+export const TARGET_CAPTURE_BITRATE = 320_000;
+
 export type RecordingChunkHandler = (chunk: Blob, elapsedMs: number) => void | Promise<void>;
+export interface RecordingOptions {
+  assembleRaw?: () => Promise<Blob | undefined>;
+}
 export interface AudioRecording {
   result: Promise<{ file: File; warning?: string; partial?: boolean }>;
   flush: () => void;
@@ -8,7 +14,12 @@ export interface AudioRecording {
   cancel: () => void;
 }
 
-export function recordAudioStream(stream: MediaStream, onTime: (seconds: number) => void, onChunk?: RecordingChunkHandler): AudioRecording {
+export function recordAudioStream(
+  stream: MediaStream,
+  onTime: (seconds: number) => void,
+  onChunk?: RecordingChunkHandler,
+  options?: RecordingOptions,
+): AudioRecording {
   const release = (): void => stream.getTracks().forEach(track => track.stop());
   const audioTracks = stream.getAudioTracks().filter(track => track.readyState === 'live');
   if (!audioTracks.length) {
@@ -21,9 +32,12 @@ export function recordAudioStream(stream: MediaStream, onTime: (seconds: number)
     throw new Error('Запись WebM не поддерживается. Откройте читалку в актуальном Chrome или Edge.');
   }
   let recorder: MediaRecorder;
-  try { recorder = new MediaRecorder(new MediaStream(audioTracks), { mimeType, audioBitsPerSecond: 128_000 }); }
+  try { recorder = new MediaRecorder(new MediaStream(audioTracks), { mimeType, audioBitsPerSecond: TARGET_CAPTURE_BITRATE }); }
   catch (cause) { release(); throw cause; }
-  const chunks: Blob[] = [];
+  const fallbackChunks: Blob[] = [];
+  const inFlightChunks = new Set<Blob>();
+  const streamToJournal = Boolean(onChunk && options?.assembleRaw);
+  let hasData = false;
   let cancelled = false;
   let failure: Error | undefined;
   let endedAt = 0;
@@ -43,10 +57,33 @@ export function recordAudioStream(stream: MediaStream, onTime: (seconds: number)
     recorder.ondataavailable = event => {
       const chunk = event.data;
       if (!chunk.size) return;
-      chunks.push(chunk);
+      hasData = true;
       const elapsedMs = (endedAt || performance.now()) - startedAt;
-      // Ошибка IndexedDB не останавливает MediaRecorder: исходник остаётся в памяти для скачивания.
-      persistence = persistence.then(() => onChunk?.(chunk, elapsedMs)).then(() => undefined).catch(() => { persistenceFailed = true; });
+      if (!streamToJournal || persistenceFailed || !onChunk) {
+        fallbackChunks.push(chunk);
+        if (onChunk && !persistenceFailed) {
+          // Ошибка IndexedDB не останавливает MediaRecorder: исходник остаётся для скачивания.
+          persistence = persistence.then(() => onChunk(chunk, elapsedMs)).then(() => undefined).catch(() => { persistenceFailed = true; });
+        }
+        return;
+      }
+      // В режиме потокового журнала удерживаем в памяти только неподтверждённые фрагменты.
+      inFlightChunks.add(chunk);
+      persistence = persistence.then(async () => {
+        if (persistenceFailed) {
+          inFlightChunks.delete(chunk);
+          fallbackChunks.push(chunk);
+          return;
+        }
+        try {
+          await onChunk(chunk, elapsedMs);
+          inFlightChunks.delete(chunk);
+        } catch {
+          persistenceFailed = true;
+          inFlightChunks.delete(chunk);
+          fallbackChunks.push(chunk);
+        }
+      });
     };
     recorder.onerror = () => { failure = new Error('Браузер прервал запись звука. Попробуйте выбрать вкладку заново.'); stop(); };
     recorder.onstop = async () => {
@@ -54,11 +91,26 @@ export function recordAudioStream(stream: MediaStream, onTime: (seconds: number)
       cleanup();
       await persistence;
       if (cancelled) { reject(new DOMException('Запись отменена.', 'AbortError')); return; }
-      if (failure && !chunks.length) { reject(failure); return; }
-      if (!chunks.length || (durationMs < 250 && !failure)) { reject(new Error('Запись слишком короткая. Запишите хотя бы секунду звука.')); return; }
+      if (failure && !hasData) { reject(failure); return; }
+      if (!hasData || (durationMs < 250 && !failure)) { reject(new Error('Запись слишком короткая. Запишите хотя бы секунду звука.')); return; }
       try {
-        const blob = new Blob(chunks, { type: mimeType });
-        chunks.length = 0;
+        let assembled: Blob | undefined;
+        if (streamToJournal && options?.assembleRaw) {
+          try {
+            assembled = await options.assembleRaw();
+          } catch {
+            persistenceFailed = true;
+          }
+        }
+        const parts: Blob[] = [];
+        if (assembled?.size) parts.push(assembled);
+        if (fallbackChunks.length) parts.push(...fallbackChunks);
+        fallbackChunks.length = 0;
+        if (!parts.length) {
+          reject(failure || new Error('Не удалось собрать записанное аудио.'));
+          return;
+        }
+        const blob = parts.length === 1 && parts[0].type === mimeType ? parts[0] : new Blob(parts, { type: mimeType });
         const fixed = await withWebmDuration(blob, durationMs);
         if (cancelled) { reject(new DOMException('Запись отменена.', 'AbortError')); return; }
         const warning = [
@@ -82,7 +134,11 @@ export function recordAudioStream(stream: MediaStream, onTime: (seconds: number)
   };
 }
 
-export async function captureTabAudio(onTime: (seconds: number) => void, onChunk?: RecordingChunkHandler): Promise<AudioRecording> {
+export async function captureTabAudio(
+  onTime: (seconds: number) => void,
+  onChunk?: RecordingChunkHandler,
+  options?: RecordingOptions,
+): Promise<AudioRecording> {
   if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined') {
     throw new Error('Запись вкладки доступна в Chrome/Edge на компьютере через HTTPS или localhost.');
   }
@@ -92,5 +148,5 @@ export async function captureTabAudio(onTime: (seconds: number) => void, onChunk
     stream.getTracks().forEach(track => track.stop());
     throw new Error('Выберите отдельную вкладку браузера вместо всего экрана или окна.');
   }
-  return recordAudioStream(stream, onTime, onChunk);
+  return recordAudioStream(stream, onTime, onChunk, options);
 }

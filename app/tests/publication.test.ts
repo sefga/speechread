@@ -36,6 +36,9 @@ test('Автономный HTML содержит полное аудио и ин
   assert.doesNotMatch(html,/src="\.\/article-audio/u);
   const aborted=new AbortController();aborted.abort();
   await assert.rejects(createStandalonePublication(example(),false,new Blob([bytes],{type:'audio/mpeg'}),{signal:aborted.signal}),{name:'AbortError'});
+  const oversized = new Blob(['x'], { type: 'audio/mpeg' });
+  Object.defineProperty(oversized, 'size', { value: 200_000_001 });
+  await assert.rejects(createStandalonePublication(example(), false, oversized), /200 МБ/u);
 });
 
 /** Запускает именно inline JS экспортированного HTML с минимальными DOM/audio границами. */

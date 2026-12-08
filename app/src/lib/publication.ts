@@ -4,6 +4,7 @@ import { PUBLICATION_FONT_URL } from './publication-font.ts';
 import { APP_STYLES } from './reader-styles.ts';
 
 const AUDIO_PLACEHOLDER = '__SPEECHREAD_EMBEDDED_AUDIO__';
+export const MAX_STANDALONE_HTML_AUDIO_BYTES = 200_000_000;
 
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/gu, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);
@@ -218,6 +219,7 @@ export function createPublication(document: ReadingDocument, exact: boolean, opt
 export async function createStandalonePublication(document: ReadingDocument, exact: boolean, audio: Blob, options: { silences?: AudioRange[]; signal?: AbortSignal; onProgress?: (value: number) => void } = {}): Promise<Blob> {
   options.signal?.throwIfAborted();
   if (!audio.size || audio.type !== 'audio/mpeg') throw new Error('Для встроенной страницы нужен готовый MP3.');
+  if (audio.size > MAX_STANDALONE_HTML_AUDIO_BYTES) throw new Error('Аудиофайл больше 200 МБ слишком велик для встраивания в один HTML-файл. Скачайте отдельно MP3.');
   const template = createPublication(document,exact,{embedded:true,silences:options.silences});
   const marker = `src="data:audio/mpeg;base64,${AUDIO_PLACEHOLDER}"`;
   const index = template.indexOf(marker);

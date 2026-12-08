@@ -1,4 +1,5 @@
 import type { StreamTarget as Mp3StreamTarget } from 'mediabunny';
+import { createOpfsFileWriter } from './opfs.ts';
 import { validateSilences, type AudioRange } from './silence.ts';
 
 export interface Mp3Options {
@@ -6,13 +7,33 @@ export interface Mp3Options {
   onProgress?: (progress: number) => void;
 }
 
+/** Целевой постоянный битрейт кодирования MP3 (256 кбит/с). */
+export const TARGET_MP3_BITRATE = 256_000;
+
 let encoderRegistered = false;
 
 export function mp3FileName(name: string): string {
   return `${name.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_').replace(/\.[^.]*$/u, '').trim().slice(0, 140) || 'запись'}.mp3`;
 }
 
-function createMp3Target(StreamTarget: typeof Mp3StreamTarget) {
+export async function createMp3Target(StreamTarget: typeof Mp3StreamTarget) {
+  const opfsWriter = await createOpfsFileWriter('mp3');
+  if (opfsWriter) {
+    let size = 0;
+    const target = new StreamTarget(new WritableStream({
+      async write({ data, position }) {
+        if (position > size) throw new Error('В потоке MP3 пропущены данные.');
+        await opfsWriter.writeAt(position, data);
+        size = Math.max(size, position + data.byteLength);
+      },
+    }), { chunked: true, chunkSize: 1024 * 1024 });
+    return {
+      target,
+      file: (name: string) => opfsWriter.finalize(name, 'audio/mpeg'),
+      abort: () => opfsWriter.abort(),
+    };
+  }
+
   const parts: Blob[] = [];
   let size = 0;
   const target = new StreamTarget(new WritableStream({
@@ -29,7 +50,11 @@ function createMp3Target(StreamTarget: typeof Mp3StreamTarget) {
       size = Math.max(size, position + part.size);
     },
   }), { chunked: true, chunkSize: 1024 * 1024 });
-  return { target, file: (name: string) => new File(parts, name, { type: 'audio/mpeg' }) };
+  return {
+    target,
+    file: async (name: string) => new File(parts, name, { type: 'audio/mpeg' }),
+    abort: async () => { parts.length = 0; },
+  };
 }
 
 export async function convertToMp3(source: Blob, name: string, { signal, onProgress }: Mp3Options = {}): Promise<File> {
@@ -41,6 +66,8 @@ export async function convertToMp3(source: Blob, name: string, { signal, onProgr
   const fileName = mp3FileName(name);
   const input = new media.Input({ source: new media.BlobSource(source), formats: media.ALL_FORMATS });
   let conversion: Awaited<ReturnType<typeof media.Conversion.init>> | undefined;
+  let mp3: Awaited<ReturnType<typeof createMp3Target>> | undefined;
+  let finalized = false;
   const cancel = (): void => { void conversion?.cancel().catch(() => undefined); };
   signal?.addEventListener('abort', cancel, { once: true });
   try {
@@ -51,18 +78,19 @@ export async function convertToMp3(source: Blob, name: string, { signal, onProgr
       onProgress?.(1);
       return new File([source], fileName, { type: 'audio/mpeg' });
     }
-    const mp3 = createMp3Target(media.StreamTarget);
+    mp3 = await createMp3Target(media.StreamTarget);
     const output = new media.Output({ format: new media.Mp3OutputFormat(), target: mp3.target });
     conversion = await media.Conversion.init({
       input, output, tracks: 'primary', video: { discard: true },
-      audio: { codec: 'mp3', quality: new media.Quality({ bitrate: 128_000 }) },
+      audio: { codec: 'mp3', quality: new media.Quality({ bitrate: TARGET_MP3_BITRATE }) },
     });
     signal?.throwIfAborted();
     if (!conversion.isValid) throw new Error('Браузер не смог декодировать аудио. Попробуйте актуальный Chrome или Edge.');
     conversion.onProgress = progress => onProgress?.(Math.min(1, Math.max(0, progress)));
     await conversion.execute();
     signal?.throwIfAborted();
-    const file = mp3.file(fileName);
+    const file = await mp3.file(fileName);
+    finalized = true;
     if (!file.size) throw new Error('Не удалось создать MP3.');
     return file;
   } catch (cause) {
@@ -71,9 +99,11 @@ export async function convertToMp3(source: Blob, name: string, { signal, onProgr
   } finally {
     signal?.removeEventListener('abort', cancel);
     await conversion?.cancel().catch(() => undefined);
+    if (mp3 && !finalized) await mp3.abort().catch(() => undefined);
     input.dispose();
   }
 }
+
 export async function removeSilenceToMp3(source: Blob, name: string, ranges: AudioRange[], duration: number, { signal, onProgress }: Mp3Options = {}): Promise<File> {
   signal?.throwIfAborted();
   const cuts = validateSilences(ranges, duration);
@@ -83,9 +113,10 @@ export async function removeSilenceToMp3(source: Blob, name: string, ranges: Aud
   signal?.throwIfAborted();
   if (!encoderRegistered) {encoder.registerMp3Encoder();encoderRegistered = true;}
   const input = new media.Input({ source: new media.BlobSource(source), formats: media.ALL_FORMATS });
-  const mp3 = createMp3Target(media.StreamTarget);
+  const mp3 = await createMp3Target(media.StreamTarget);
   const output = new media.Output({ format: new media.Mp3OutputFormat(), target: mp3.target });
   let conversion: Awaited<ReturnType<typeof media.Conversion.init>> | undefined;
+  let finalized = false;
   let cutIndex = 0, writtenFrames = 0, sampleRate = 0;
   const cancel = (): void => { void conversion?.cancel().catch(() => undefined); };
   signal?.addEventListener('abort', cancel, { once: true });
@@ -93,7 +124,7 @@ export async function removeSilenceToMp3(source: Blob, name: string, ranges: Aud
     conversion = await media.Conversion.init({
       input, output, tracks: 'primary', video: { discard: true },
       audio: {
-        codec: 'mp3', quality: new media.Quality({ bitrate: 128_000 }), forceTranscode: true,
+        codec: 'mp3', quality: new media.Quality({ bitrate: TARGET_MP3_BITRATE }), forceTranscode: true,
         process: sample => {
           signal?.throwIfAborted();
           if (sampleRate && sampleRate !== sample.sampleRate) throw new Error('Частота дискретизации меняется внутри записи.');
@@ -124,7 +155,8 @@ export async function removeSilenceToMp3(source: Blob, name: string, ranges: Aud
     conversion.onProgress = value => onProgress?.(Math.min(1, Math.max(0, value)));
     await conversion.execute();
     signal?.throwIfAborted();
-    const file = mp3.file(mp3FileName(name));
+    const file = await mp3.file(mp3FileName(name));
+    finalized = true;
     if (!file.size || !writtenFrames) throw new Error('После удаления пауз не осталось аудио. Исходная запись сохранена.');
     return file;
   } catch (cause) {
@@ -133,6 +165,7 @@ export async function removeSilenceToMp3(source: Blob, name: string, ranges: Aud
   } finally {
     signal?.removeEventListener('abort', cancel);
     await conversion?.cancel().catch(() => undefined);
+    if (!finalized) await mp3.abort().catch(() => undefined);
     input.dispose();
   }
 }

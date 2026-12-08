@@ -4,7 +4,7 @@ import Icon from './Icons';
 import Modal from './Modal';
 import Publish from './Publish';
 import AudioCapture from './AudioCapture';
-import { DEMO_TEXT, estimateCues, formatTime, parseText, type ReadingDocument } from '../lib/sync';
+import { DEMO_TEXT, estimateCues, formatDuration, parseText, type ReadingDocument } from '../lib/sync';
 import { loadReading, saveReading, type SavedReading } from '../lib/storage';
 import { parseMaterialFiles } from '../lib/import-files';
 import { cacheEditorDraft, clearEditorDraft, loadEditorDraft, saveEditorDraft, type EditorDraft } from '../lib/editor-draft';
@@ -235,7 +235,8 @@ export default function Reader() {
   }, [document, audioBlob, exact, ready, canSave, hasUserArticle]);
 
   useEffect(() => { if (audio.current) audio.current.playbackRate = rate; }, [rate, audioUrl]);
-  useEffect(() => () => { textImportGeneration.current++; }, []);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; textImportGeneration.current++; }; }, []);
 
   useEffect(() => {
     if (view !== 'article' || !hasUserArticle) return;
@@ -366,9 +367,20 @@ export default function Reader() {
         : sameAudio
         ? document.duration
         : await new Promise<number>((resolve, reject) => {
-          const timeout = window.setTimeout(() => reject(new Error('Не удалось определить длительность аудио.')), 12000);
-          probe!.onloadedmetadata = () => { clearTimeout(timeout); Number.isFinite(probe!.duration) && probe!.duration > 0 ? resolve(probe!.duration) : reject(new Error('Неподдерживаемый аудиофайл.')); };
-          probe!.onerror = () => { clearTimeout(timeout); reject(new Error('Этот аудиофайл не поддерживается. Попробуйте MP3 или WAV.')); };
+          let settled = false;
+          const finish = (fn: () => void): void => {
+            if (settled) return;
+            settled = true;
+            probe!.onloadedmetadata = null;
+            probe!.onerror = null;
+            fn();
+          };
+          probe!.onloadedmetadata = () => finish(() => {
+            Number.isFinite(probe!.duration) && probe!.duration > 0
+              ? resolve(probe!.duration)
+              : reject(new Error('Неподдерживаемый аудиофайл.'));
+          });
+          probe!.onerror = () => finish(() => reject(new Error('Этот аудиофайл не поддерживается. Попробуйте MP3 или WAV.')));
           probe!.src = url;
         });
       const keepCues = sameAudio && draftText.trim() === document.text.trim();
@@ -404,7 +416,7 @@ export default function Reader() {
 
   function addBookmark(): void {
     setBookmark(position);
-    try { localStorage.setItem('reader-bookmark', String(position)); setNotice(`Закладка сохранена: ${formatTime(position)}.`); } catch { setNotice('Закладка доступна до закрытия страницы.'); }
+    try { localStorage.setItem('reader-bookmark', String(position)); setNotice(`Закладка сохранена: ${formatDuration(position)}.`); } catch { setNotice('Закладка доступна до закрытия страницы.'); }
   }
 
   const appClass = view === 'capture'
@@ -504,10 +516,10 @@ export default function Reader() {
         <div className="player-track"><span className="track-cover"><Icon name="book" size={22}/></span><div><strong>{document.title}</strong><span>{document.audioName || 'Запись'}</span></div></div>
         <div className="player-controls"><button className="skip-button" aria-label="Назад на 15 секунд" onClick={() => seek(position - 15)}><Icon name="back" size={25}/></button><button className="play-button" aria-label={playing ? 'Пауза' : 'Воспроизвести'} onClick={() => void togglePlayback()} disabled={!ready}><Icon name={playing ? 'pause' : 'play'} size={24}/></button><button className="skip-button" aria-label="Вперёд на 15 секунд" onClick={() => seek(position + 15)}><Icon name="forward" size={25}/></button></div>
         <div className="player-options"><label className="speed-select"><span className="sr-only">Скорость воспроизведения</span><select value={rate} onChange={e => { pause(); setRate(Number(e.target.value)); }}>{[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(value => <option key={value} value={value}>{value}×</option>)}</select></label><button className={`icon-button ${bookmark !== null ? 'bookmarked' : ''}`} onClick={addBookmark} aria-label="Поставить закладку"><Icon name="bookmark"/></button><button className="icon-button" onClick={() => setPlayerCollapsed(true)} aria-label="Свернуть плеер" aria-controls="audio-player-controls" aria-expanded="true"><Icon name="close" size={18}/></button></div>
-        <div className="player-timeline"><span>{formatTime(position)}</span><input aria-label="Позиция аудио" type="range" min="0" max={document.duration} step="0.05" value={position} onChange={e => seek(Number(e.target.value))} style={{ '--progress': `${audioPercent}%` } as React.CSSProperties}/><span>{formatTime(document.duration)}</span><span className="audio-percent">{audioPercent}%</span></div>
+        <div className="player-timeline"><span>{formatDuration(position)}</span><input aria-label="Позиция аудио" type="range" min="0" max={document.duration} step="0.05" value={position} onChange={e => seek(Number(e.target.value))} style={{ '--progress': `${audioPercent}%` } as React.CSSProperties}/><span>{formatDuration(document.duration)}</span><span className="audio-percent">{audioPercent}%</span></div>
       </div>
     </footer>}
-    {view === 'article' && audioUrl && playerCollapsed && playing && <div className="audio-mini-player" role="group" aria-label="Свёрнутый плеер"><button className="icon-button" aria-label="Пауза" onClick={() => void togglePlayback()}><Icon name="pause" size={18}/></button><button className="show-player" onClick={() => setPlayerCollapsed(false)} aria-controls="audio-player-controls" aria-expanded="false">Показать плеер <span>{formatTime(position)}</span></button></div>}
+    {view === 'article' && audioUrl && playerCollapsed && playing && <div className="audio-mini-player" role="group" aria-label="Свёрнутый плеер"><button className="icon-button" aria-label="Пауза" onClick={() => void togglePlayback()}><Icon name="pause" size={18}/></button><button className="show-player" onClick={() => setPlayerCollapsed(false)} aria-controls="audio-player-controls" aria-expanded="false">Показать плеер <span>{formatDuration(position)}</span></button></div>}
     {audioUrl && <audio ref={audio} src={audioUrl} preload="metadata" onLoadedMetadata={() => { if (audio.current) { audio.current.currentTime = restorePosition.current; audio.current.playbackRate = rate; } }} onTimeUpdate={() => { if (audio.current) setPosition(audio.current.currentTime); }} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onError={() => { setPlaying(false); setError('Не удалось воспроизвести аудио. Выберите поддерживаемый файл.'); }}/>}
 
     {notice && <div className="toast" role="status">{notice}<button aria-label="Скрыть уведомление" onClick={() => setNotice('')}><Icon name="close" size={16}/></button></div>}
@@ -560,7 +572,7 @@ export default function Reader() {
         ? <Publish document={document} audio={audioBlob} exact={exact} onImport={() => openImport(false)}/>
         : <div className="settings-panel">
             <label>Размер текста <strong>{fontSize} px</strong><input type="range" min="16" max="30" value={fontSize} onChange={e => setFontSize(Number(e.target.value))}/></label>
-            {audioUrl && bookmark !== null && <button className="setting-row" onClick={() => { seek(bookmark); setDialog(''); }}>Перейти к закладке <span>{formatTime(bookmark)}</span></button>}
+            {audioUrl && bookmark !== null && <button className="setting-row" onClick={() => { seek(bookmark); setDialog(''); }}>Перейти к закладке <span>{formatDuration(bookmark)}</span></button>}
             {audioUrl && <p className="muted">Пробел — пауза. Стрелки ← и → — перемотка на 15 секунд.</p>}
           </div>}
     </Modal>}

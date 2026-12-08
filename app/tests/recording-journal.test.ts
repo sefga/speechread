@@ -129,3 +129,25 @@ test('Явная отмена ждёт callback последнего chunk пе�
   await assert.rejects(recording.result, { name: 'AbortError' });
   assert.deepEqual(saved, ['последний']);
 });
+
+test('Потоковый режим assembleRaw склеивает префикс с диска и fallbackChunks при сбое записи в середине', async () => {
+  const diskParts: Blob[] = [];
+  let failOnSecond = false;
+  const recording = recordAudioStream(
+    setup(),
+    () => {},
+    async chunk => {
+      if (failOnSecond) throw new Error('QuotaExceededError');
+      diskParts.push(chunk);
+    },
+    { assembleRaw: async () => (diskParts.length ? new Blob(diskParts, { type: 'audio/webm' }) : undefined) },
+  );
+  now = 1000; FakeRecorder.current.emit('на-диске|');
+  await new Promise(resolve => setImmediate(resolve));
+  failOnSecond = true;
+  now = 2000; FakeRecorder.current.emit('в-памяти|');
+  now = 3000; recording.stop();
+  const result = await recording.result;
+  assert.equal(await result.file.text(), 'на-диске|в-памяти|последний');
+  assert.match(result.warning || '', /сохран|скач/iu);
+});

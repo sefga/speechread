@@ -1,23 +1,15 @@
 {
   "active": false,
-  "taskScope": "Главный экран записи звука вкладки и сохранения MP3 с обрезкой тишины по краям, вынос создания статьи в опцию шапки с подсказкой/автоопределением заголовков, скрытие UI синхронизации слов без удаления кода",
+  "taskScope": "Перевод захвата звука вкладки и экспорта MP3 на фиксированный высококачественный профиль Opus 320 кбит/с → MP3 256 кбит/с без изменения интерфейса и с обновлением тестов и документации",
   "phase": "DONE",
-  "featureDirectory": "specs/001-tab-audio-recorder",
+  "featureDirectory": "specs/003-high-quality-audio-profile",
   "allowedFiles": [
-    "app/src/lib/silence.ts",
+    "app/src/lib/recording.ts",
     "app/src/lib/mp3.ts",
-    "app/src/lib/sync.ts",
-    "app/src/lib/storage.ts",
-    "app/src/components/AudioCapture.tsx",
-    "app/src/components/Publish.tsx",
-    "app/src/components/Reader.tsx",
-    "app/src/lib/reader-styles.ts",
-    "app/tests/silence.test.ts",
-    "app/tests/sync.test.ts",
+    "app/tests/recording.test.ts",
     "app/tests/mp3.test.ts",
     "app/README.md",
-    "app/docs/readiness.md",
-    "README.md"
+    "app/docs/readiness.md"
   ],
   "verificationRequired": [
     "cd app && npm test",
@@ -25,27 +17,11 @@
     "cd app && npm run build"
   ],
   "verificationEvidence": {
-    "cd app && npm test": {
-      "status": "PASS",
-      "exitCode": 0,
-      "summary": "116 из 116 модульных тестов пройдены (включая новые тесты detectEdgeSilences и автоопределения заголовков)."
-    },
-    "cd app && npm run typecheck": {
-      "status": "PASS",
-      "exitCode": 0,
-      "summary": "tsc --noEmit завершился без ошибок."
-    },
-    "cd app && npm run build": {
-      "status": "PASS",
-      "exitCode": 0,
-      "summary": "next build сгенерировал статический экспорт в app/out/ без ошибок."
-    },
-    "agent-browser UI check (1440px & 390px)": {
-      "status": "PASS",
-      "exitCode": 0,
-      "summary": "Проверены главный экран записи, модальное окно статьи с подсказкой/живыми заголовками, режим статьи без синхронизации, возврат и перезагрузка на главный экран, scrollWidth === innerWidth на 1440 и 390 px, ошибок консоли нет."
-    }
+    "cd app && npm test": "127/127 passed (0 fail, 0 cancelled, 0 skipped)",
+    "cd app && npm run typecheck": "tsc --noEmit exited with code 0",
+    "cd app && npm run build": "next build static export app/out exited with code 0",
+    "chromium_e2e": "http://127.0.0.1:3015/ via agent-browser: MediaRecorder actualBitrate=320000 (audio/webm;codecs=opus), auto-MP3 ~259641 bps (44100 Hz, 2ch), .prepare-mp3-button ~258293 bps (44100 Hz, 2ch), no extra UI controls, 0 console errors"
   },
-  "tasksCompleted": 14,
-  "tasksTotal": 14
+  "tasksCompleted": 7,
+  "tasksTotal": 7
 }

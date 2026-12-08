@@ -88,3 +88,12 @@ export function formatTime(seconds: number): string {
   const time = Number.isFinite(seconds) ? Math.max(0,Math.floor(seconds)) : 0;
   return `${Math.floor(time/60)}:${String(time%60).padStart(2,'0')}`;
 }
+
+export function formatDuration(seconds: number): string {
+  const time = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  if (time < 3600) return formatTime(time);
+  const hours = Math.floor(time / 3600);
+  const minutes = Math.floor((time % 3600) / 60);
+  const secs = time % 60;
+  return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}

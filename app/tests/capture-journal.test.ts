@@ -7,6 +7,45 @@ interface Range { lower: Key; upper: Key }
 const originalIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
 const originalRange = Object.getOwnPropertyDescriptor(globalThis, 'IDBKeyRange');
 const originalReader = Object.getOwnPropertyDescriptor(globalThis, 'FileReader');
+const originalStorage = Object.getOwnPropertyDescriptor(navigator, 'storage');
+
+function fakeOpfs() {
+  const files = new Map<string, Uint8Array>();
+  let failWriteOnKey: RegExp | undefined;
+  const dir = {
+    getDirectoryHandle: async () => dir,
+    getFileHandle: async (name: string, options?: { create?: boolean }) => {
+      if (!options?.create && !files.has(name)) throw new DOMException('Не найдено', 'NotFoundError');
+      if (options?.create && !files.has(name)) files.set(name, new Uint8Array(0));
+      return {
+        getFile: async () => new File([new Uint8Array(files.get(name) ?? new Uint8Array(0))], name),
+        createWritable: async () => {
+          let buf = new Uint8Array(0);
+          let aborted = false;
+          return {
+            write: async (chunk: Uint8Array | { type: 'write'; position?: number; data: Uint8Array }) => {
+              if (aborted) throw new Error('Aborted');
+              if (failWriteOnKey?.test(name)) throw new DOMException('Нет места', 'QuotaExceededError');
+              const data = chunk instanceof Uint8Array ? chunk : chunk.data;
+              const pos = chunk instanceof Uint8Array ? buf.length : (chunk.position ?? buf.length);
+              if (pos + data.length > buf.length) {
+                const next = new Uint8Array(pos + data.length);
+                next.set(buf);
+                buf = next;
+              }
+              buf.set(data, pos);
+            },
+            close: async () => { if (!aborted) files.set(name, buf); },
+            abort: async () => { aborted = true; },
+          };
+        },
+      };
+    },
+    removeEntry: async (name: string) => { files.delete(name); },
+  };
+  Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: async () => dir } });
+  return { files, setFailWrite: (pattern?: RegExp) => { failWriteOnKey = pattern; } };
+}
 
 /** Изолированная модель транзакций: данные становятся видимыми только после commit. */
 function fakeDatabase() {
@@ -85,6 +124,7 @@ afterEach(() => {
   for (const [name, descriptor] of [['indexedDB', originalIdb], ['IDBKeyRange', originalRange], ['FileReader', originalReader]] as const) {
     if (descriptor) Object.defineProperty(globalThis, name, descriptor); else Reflect.deleteProperty(globalThis, name);
   }
+  if (originalStorage) Object.defineProperty(navigator, 'storage', originalStorage); else Reflect.deleteProperty(navigator, 'storage');
 });
 
 test('Журнал пишет каждый chunk отдельно и восстанавливает полный файл без обновления схемы БД', async () => {
@@ -201,4 +241,43 @@ test('Восстановленный WebM получает фактическу�
   const durationIndex = bytes.findIndex((value, index) => value === 0x44 && bytes[index + 1] === 0x89 && bytes[index + 2] === 0x88);
   assert.ok(durationIndex >= 0, 'Восстановленный контейнер должен содержать Duration');
   assert.equal(new DataView(bytes.buffer, bytes.byteOffset).getFloat64(durationIndex + 3), 4321);
+});
+
+test('OPFS-журнал запечатывает сегменты по 4 МБ, удаляет запечатанные ключи IDB и восстанавливает файл без RAM', async () => {
+  const db = fakeDatabase();
+  const opfs = fakeOpfs();
+  const journal = createCaptureJournal();
+  const part = new Blob([new Uint8Array(2_200_000)], { type: 'audio/webm' });
+  await journal.append(part, 1000);
+  await journal.append(part, 2000); // >= 4 МБ -> уходит в OPFS-сегмент 0, ключ 0 в IDB удаляется.
+  await journal.append(new Blob(['хвост'], { type: 'audio/webm' }), 3000);
+  assert.equal(opfs.files.size, 1);
+  const idbChunks = [...db.values.keys()].filter(key => key.startsWith('["capture",'));
+  assert.equal(idbChunks.length, 1, 'В IDB должен остаться только незапечатанный хвост');
+  const raw = await journal.assembleRaw?.();
+  assert.ok(raw);
+  assert.equal(raw.size, 4_400_000 + Buffer.byteLength('хвост'));
+  const recovered = await loadCaptureJournal();
+  assert.ok(recovered);
+  assert.equal(recovered.file.size, raw.size);
+  assert.equal(await recovered.file.slice(4_400_000).text(), 'хвост');
+  await journal.clear();
+  assert.equal(opfs.files.size, 0);
+  assert.equal(await loadCaptureJournal(), undefined);
+});
+
+test('Отказ записи OPFS-сегмента не теряет уже запечатанный префикс и незапечатанный хвост IDB', async () => {
+  fakeDatabase();
+  const opfs = fakeOpfs();
+  const journal = createCaptureJournal();
+  const part = new Blob([new Uint8Array(4_500_000)], { type: 'audio/webm' });
+  await journal.append(part, 1000); // сегмент 0 записан в OPFS
+  await journal.append(new Blob(['хвост-в-idb'], { type: 'audio/webm' }), 2000);
+  opfs.setFailWrite(/capture-.*-1\.webm/u);
+  await assert.rejects(journal.append(part, 3000), /QuotaExceededError|мест/iu);
+  assert.equal(opfs.files.size, 1);
+  const recovered = await loadCaptureJournal();
+  assert.ok(recovered);
+  assert.equal(recovered.elapsedMs, 2000);
+  assert.equal(await recovered.file.slice(4_500_000).text(), 'хвост-в-idb');
 });

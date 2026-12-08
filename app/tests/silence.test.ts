@@ -97,3 +97,31 @@ test('Нельзя удалить целое слово или использо�
   assert.throws(()=>remapCuesAfterSilence([{word:'слово',start:2,end:3}],[{start:1,end:4}],6),/синхронизацию/u);
   assert.throws(()=>validateSilences([{start:2,end:3},{start:2.5,end:4}],6),/паузы|пауз/u);
 });
+
+test('Длинная запись (>25 с) точно обрезает тишину только по краям, сохраняя длинную внутреннюю паузу', async () => {
+  const rate = 16_000, duration = 40, frames = rate * duration;
+  const bytes = Buffer.alloc(44 + frames * 2);
+  bytes.write('RIFF', 0); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(rate, 24); bytes.writeUInt32LE(rate * 2, 28); bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36); bytes.writeUInt32LE(frames * 2, 40);
+  for (let index = 0; index < frames; index++) {
+    const time = index / rate;
+    // 0..2 с тишина, 2..12 с речь, 12..25 с длинная внутренняя пауза, 25..37 с речь, 37..40 с тишина.
+    const sound = (time >= 2 && time < 12) || (time >= 25 && time < 37);
+    bytes.writeInt16LE(sound ? Math.round(Math.sin(index * 440 * Math.PI * 2 / rate) * 9000) : 0, 44 + index * 2);
+  }
+  const source = new File([bytes], 'длинная.wav', { type: 'audio/wav' });
+  const edge = await detectEdgeSilences(source);
+  assert.equal(edge.allSilent, false);
+  assert.equal(edge.ranges.length, 2);
+  assert.ok(Math.abs(edge.leadingTrimmed - 1.92) < 0.08);
+  assert.ok(Math.abs(edge.trailingTrimmed - 2.92) < 0.08);
+  const file = await removeSilenceToMp3(source, source.name, edge.ranges, edge.duration);
+  const input = new Input({ source: new BlobSource(file), formats: [MP3] });
+  try {
+    const outDuration = await input.computeDuration();
+    assert.ok(Math.abs(outDuration - (40 - edge.leadingTrimmed - edge.trailingTrimmed)) < 0.2);
+    assert.ok(outDuration > 34.5);
+  } finally { input.dispose(); }
+});
